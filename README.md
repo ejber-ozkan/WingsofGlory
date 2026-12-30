@@ -35,8 +35,11 @@ All enhancements are optional, auto-saved to your OS user preferences (`settings
 - **GPU CRT Shaders (OpenGL 3.3 / GLSL):**
   - Built-in presets: **None (Sharp 1990 Pixels)**, **CRT-Easymode**, **CRT-Lottes**, and **CRT-Geom** with live sliders for scanlines, shadow mask, curvature, and phosphor bloom
   - **Custom `shaders/*.glsl` Drop-In Loader:** Drop any `#version 330 core` fragment shader into [`shaders/`](shaders/README.md) (including free shaders adapted from [`libretro/slang-shaders/crt`](https://github.com/libretro/slang-shaders/tree/master/crt)) and click **Reload** live; ships with two GPL-3.0 examples (`amiga_1084s_warm.glsl`, `night_vision_green.glsl`)
-- **Optional Modern VFX:**
-  - Dynamic explosion & muzzle lighting, hit screen shake, and enhanced explosion glow
+- **Optional Modern VFX (all toggleable independently + global `25%`–`150%` intensity slider, strictly clipped to playfield above cockpit HUD and 100% disabled in Authentic 1990 preset):**
+  - **Atmospheric Pacific Sky & Ocean Shimmer:** Replaces the flat Amiga `$0AF` sky with a sunlit cerulean-to-horizon gradient, parallax golden sun with atmospheric halo, drifting cirrus wisps, and animated Pacific sunlight glints across ocean waves
+  - **Dynamic Point Lighting & Wide Fire Bloom:** Up to 8 simultaneous real-time 2D GPU point lights driven by live explosions, rockets, and Hellcat gunfire—illuminating aircraft, carrier steel, and islands while casting shimmering firelight reflections onto the ocean—paired with 3-ring wide fire bloom and battle-damage red edge flash
+  - **HD 60/120 FPS Particles & Shockwaves:** Expanding shockwave rings, layered fireballs, arcing glowing embers, rising dark smoke plumes, tall Pacific ocean splash geysers, rocket exhaust flames & contrails, torpedo foam wakes, Hellcat muzzle starbursts & tracers, high-speed wingtip contrails, and battle-damage oil smoke
+  - **Dynamic Explosion & Impact Screen Shake:** Proximity-scaled damped camera shake triggered by ordnance blasts, battle hits, gunfire vibration, and carrier touchdowns
 - **Controls & Accessibility:**
   - Full **Xbox, PlayStation (PS4 / PS5), and Nintendo Switch** gamepad support via SDL3 HIDAPI, plus independent **Keyboard / Mouse / Gamepad** toggles for menus and flight
   - **Classic Amiga 1-Button** mode or **Modern Assisted** mode (separate Machine Gun and instant Ordnance fire button)

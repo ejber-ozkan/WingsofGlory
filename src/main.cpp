@@ -396,7 +396,10 @@ bool render_interpolated_subframe(wof::runtime::M68kCpu& cpu,
                                   wof::runtime::AmigaHal& hal,
                                   const InterpSnapshot& prev,
                                   const InterpSnapshot& curr,
-                                  float alpha) {
+                                  float alpha,
+                                  int16_t* out_cam_x = nullptr,
+                                  int16_t* out_cam_y = nullptr,
+                                  int16_t* out_zoom_shift = nullptr) {
     constexpr uint32_t kA4 = 0x00207ffeu;
     if (!prev.valid || !curr.valid) return false;
     if (cpu.pc != 0x0010aa44u && cpu.pc != 0x0010aa48u) return false;
@@ -526,6 +529,9 @@ bool render_interpolated_subframe(wof::runtime::M68kCpu& cpu,
 
     const bool rendered_ok = (cpu.pc == 0u);
     if (rendered_ok) {
+        if (out_cam_x)      *out_cam_x      = static_cast<int16_t>(cpu.read16(kA4 - 24782u));
+        if (out_cam_y)      *out_cam_y      = static_cast<int16_t>(cpu.read16(kA4 - 24780u));
+        if (out_zoom_shift) *out_zoom_shift = static_cast<int16_t>(cpu.read16(kA4 - 24778u));
         hal.video.render_frame(cpu);
     }
 
@@ -790,6 +796,7 @@ int main(int argc, char** argv) {
     std::filesystem::path override_dir = "overrides";
     std::filesystem::path dump_frame_path;
     std::filesystem::path test_smooth_dir;
+    std::filesystem::path test_vfx_dir;
     bool test_autoland = false;
     uint64_t max_steps = 0; // 0 = run interactively in SDL3 window
     int sim_frames = 0;
@@ -806,6 +813,7 @@ int main(int argc, char** argv) {
         else if (arg == "--sim-frames" && i + 1 < argc) { sim_frames = std::stoi(argv[++i]); headless = true; }
         else if (arg == "--dump-frame" && i + 1 < argc) { dump_frame_path = argv[++i]; headless = true; }
         else if (arg == "--test-smooth" && i + 1 < argc) { test_smooth_dir = argv[++i]; headless = true; }
+        else if (arg == "--test-vfx" && i + 1 < argc) { test_vfx_dir = argv[++i]; headless = true; }
         else if (arg == "--test-autoland") { test_autoland = true; headless = true; }
         else if (arg == "--trace") trace = true;
         else if (arg == "--headless") headless = true;
@@ -925,6 +933,8 @@ int main(int argc, char** argv) {
         int interp_vbl_step = 0;
         InterpSnapshot prev_snap;
         InterpSnapshot curr_snap;
+        std::array<uint16_t, 40> prev_blast_active{};
+        bool vfx_firing_gun = false;
         float pace_scale = 1.0f;
         std::vector<int16_t> audio_buf(wof::runtime::AmigaAudio::kSampleRate / 50 * 2, 0);
 
@@ -1286,6 +1296,7 @@ int main(int argc, char** argv) {
                 if (effective_fire) pra &= static_cast<uint8_t>(~0x80u);
                 if (inp.mouse_left) pra &= static_cast<uint8_t>(~0x40u);
                 hal.ciaa_pra = pra;
+                vfx_firing_gun = effective_fire && (ordnance_pulse == 0);
 
                 dispatch_input_events(cpu, hal, inp.events);
 
@@ -1368,27 +1379,201 @@ int main(int argc, char** argv) {
             const int total_subs = 4 * sub_per_vbl;
             const int cur_sub = interp_vbl_step * sub_per_vbl + sub_slot;
             bool did_subframe = false;
+            float sub_alpha = 1.0f;
+            int16_t vfx_cam_x = static_cast<int16_t>(cpu.read16(kA4 - 24782u));
+            int16_t vfx_cam_y = static_cast<int16_t>(cpu.read16(kA4 - 24780u));
+            int16_t vfx_zoom  = static_cast<int16_t>(cpu.read16(kA4 - 24778u));
             if (cfg.smooth_motion && !real_frame_rendered && prev_snap.valid && curr_snap.valid &&
                 cur_sub > 0 && cur_sub < total_subs) {
-                const float alpha = static_cast<float>(cur_sub) / static_cast<float>(total_subs);
-                did_subframe = render_interpolated_subframe(cpu, hal, prev_snap, curr_snap, alpha);
+                sub_alpha = static_cast<float>(cur_sub) / static_cast<float>(total_subs);
+                did_subframe = render_interpolated_subframe(
+                    cpu, hal, prev_snap, curr_snap, sub_alpha, &vfx_cam_x, &vfx_cam_y, &vfx_zoom);
             }
             if (!did_subframe) {
                 hal.video.render_frame(cpu);
+                vfx_cam_x = static_cast<int16_t>(cpu.read16(kA4 - 24782u));
+                vfx_cam_y = static_cast<int16_t>(cpu.read16(kA4 - 24780u));
+                vfx_zoom  = static_cast<int16_t>(cpu.read16(kA4 - 24778u));
             }
 
+            const int effective_present_fps = std::max(25, static_cast<int>(std::round(
+                static_cast<float>(base_vbl_hz * sub_per_vbl) * pace_scale)));
+
+            // Populate real-time VFX telemetry (locked to interpolated camera & aircraft when Smooth Motion is ON)
+            wof::platform::VfxTelemetry vfx_t;
+            const bool in_gameplay = plane_valid && deck_valid &&
+                                     (plane_state == 0 || plane_state == 1 || plane_state == 4 || plane_state == 7);
+            vfx_t.in_gameplay = in_gameplay;
+            if (in_gameplay) {
+                vfx_t.cam_x = vfx_cam_x;
+                vfx_t.cam_y = vfx_cam_y;
+                vfx_t.zoom_shift = vfx_zoom;
+                if (did_subframe) {
+                    vfx_t.plane_x = lerp_i16_guarded(prev_snap.plane_x, curr_snap.plane_x, sub_alpha, 160);
+                    vfx_t.plane_y = lerp_i16_guarded(prev_snap.plane_y, curr_snap.plane_y, sub_alpha, 120);
+                } else {
+                    vfx_t.plane_x = static_cast<int16_t>(cpu.read16(kA4 - 24452u));
+                    vfx_t.plane_y = static_cast<int16_t>(cpu.read16(kA4 - 24454u));
+                }
+                vfx_t.plane_facing = plane_facing;
+                vfx_t.plane_speed  = static_cast<int16_t>(cpu.read16(kA4 - 23530u));
+                vfx_t.plane_pitch  = static_cast<int16_t>(cpu.read16(kA4 - 23548u));
+                vfx_t.plane_state  = plane_state;
+                vfx_t.oil          = static_cast<int16_t>(cpu.read16(kA4 - 24436u));
+                vfx_t.firing_gun   = vfx_firing_gun && (plane_state == 0);
+
+                // 15 + 1 active projectiles (bombs=0, rockets=1, torpedoes=2)
+                for (uint32_t i = 0; i < 16u; ++i) {
+                    const uint32_t base = (i < 15u) ? (kA4 - 25424u + i * 42u) : (kA4 - 23146u);
+                    const bool act = (cpu.read8(base + 12u) != 0u);
+                    vfx_t.projectiles[i].active = act;
+                    if (act) {
+                        int32_t px_fx = static_cast<int32_t>(cpu.read32(base + 0u));
+                        int32_t py_fx = static_cast<int32_t>(cpu.read32(base + 4u));
+                        if (did_subframe && (prev_snap.proj_act[i] & 0xff00u) != 0 && (curr_snap.proj_act[i] & 0xff00u) != 0) {
+                            constexpr int64_t kMaxD = static_cast<int64_t>(120) << 16;
+                            px_fx = lerp_i32_guarded(prev_snap.proj_x[i], curr_snap.proj_x[i], sub_alpha, kMaxD);
+                            py_fx = lerp_i32_guarded(prev_snap.proj_y[i], curr_snap.proj_y[i], sub_alpha, kMaxD);
+                        }
+                        vfx_t.projectiles[i].x    = static_cast<int16_t>(px_fx >> 16);
+                        vfx_t.projectiles[i].y    = static_cast<int16_t>(py_fx >> 16);
+                        vfx_t.projectiles[i].type = cpu.read16(base + 34u);
+                    }
+                }
+
+                // Detect newly spawned game explosions from wings's 40-slot heap blast pool (A4 - 16550)
+                if (sub_slot == 0) {
+                    const uint32_t blast_pool = cpu.read32(kA4 - 16550u);
+                    if (blast_pool >= 0x00010000u && blast_pool + 800u <= cpu.ram.size()) {
+                        for (uint32_t i = 0; i < 40u; ++i) {
+                            const uint32_t p = blast_pool + i * 20u;
+                            const uint16_t act = cpu.read16(p + 16u);
+                            if (act != 0u && prev_blast_active[i] == 0u && vfx_t.new_blast_count < 8) {
+                                vfx_t.new_blast_x[vfx_t.new_blast_count] = static_cast<int16_t>(cpu.read16(p + 0u));
+                                vfx_t.new_blast_y[vfx_t.new_blast_count] = static_cast<int16_t>(cpu.read16(p + 4u));
+                                ++vfx_t.new_blast_count;
+                            }
+                            prev_blast_active[i] = act;
+                        }
+                    }
+                }
+            } else {
+                prev_blast_active.fill(0u);
+            }
+
+            shell.update_vfx(vfx_t, 1.0f / static_cast<float>(effective_present_fps));
             shell.present_rgba32(hal.video.framebuffer,
                                  wof::runtime::AmigaVideo::kWidth,
                                  wof::runtime::AmigaVideo::kHeight);
 
-            const int effective_present_fps = std::max(25, static_cast<int>(std::round(
-                static_cast<float>(base_vbl_hz * sub_per_vbl) * pace_scale)));
             shell.pace_frame(effective_present_fps);
             sub_slot = (sub_slot + 1) % sub_per_vbl;
         }
         return 0;
     }
 #endif
+
+    if (!test_vfx_dir.empty()) {
+#ifdef WOF_HAS_SDL3
+        std::filesystem::create_directories(test_vfx_dir);
+        constexpr uint32_t kA4 = 0x00207ffeu;
+        int g_vbl = 0;
+        bool reached_deck = false;
+        for (int f = 0; f < 1600 && !cpu.halted && !reached_deck; ++f) {
+            const uint32_t p_ptr = cpu.read32(kA4 - 12818u);
+            const bool p_ok = (p_ptr >= 0x00200000u && p_ptr + 32u <= 0x00210000u);
+            const int16_t p_st = p_ok ? static_cast<int16_t>(cpu.read16(p_ptr + 12u)) : -1;
+            const int16_t bow  = static_cast<int16_t>(cpu.read16(kA4 - 23554u));
+            const int16_t elev = static_cast<int16_t>(cpu.read16(kA4 - 23658u));
+            bool fire = !(p_ok && bow > 100 && elev == 0) && (elev != 2) && ((f % 16) < 3);
+            bool up = (bow > 100 && elev == 1 && (f % 12) < 6);
+            hal.ciaa_pra = fire ? 0x3fu : 0xffu;
+            hal.joy1dat = wof::platform::SdlShell::encode_amiga_joydat(up, false, false, false);
+
+            const bool wait_r = (cpu.pc == 0x0010aa44u || cpu.pc == 0x0010aa48u) && (cpu.read32(cpu.a[7]) == 0x0010022cu);
+            const int16_t pend = static_cast<int16_t>(cpu.read16(kA4 - 15530u));
+            if (hal.delay_ticks > 0) --hal.delay_ticks;
+            else if (wait_r && pend == 0 && ++g_vbl < 4) {}
+            else {
+                if (wait_r) g_vbl = 0;
+                uint64_t ran = 0;
+                while (!cpu.halted && !cpu.yield_frame && ran < 2000000 && hal.delay_ticks == 0) {
+                    run_all_modules(cpu, 4096);
+                    ran += 4096;
+                    if (cpu.pc == 0x0010aa44u || cpu.pc == 0x0010aa48u ||
+                        cpu.pc == 0x0010aa36u || cpu.pc == 0x0010aa3au) break;
+                }
+                cpu.yield_frame = false;
+            }
+            fire_vblank(cpu, hal);
+            fire_audio_interrupts(cpu, hal);
+            if (p_ok && bow > 100 && elev == 0 && p_st == 1) reached_deck = true;
+        }
+        hal.video.render_frame(cpu);
+
+        wof::platform::SdlShell shell;
+        if (!shell.init(wof::runtime::AmigaVideo::kWidth, wof::runtime::AmigaVideo::kHeight)) {
+            std::cerr << "VFX_TEST_INIT_FAIL\n";
+            return 1;
+        }
+        shell.set_menu_open(false);
+        const auto orig_settings = shell.settings();
+        const int16_t cam_x = static_cast<int16_t>(cpu.read16(kA4 - 24782u));
+        const int16_t cam_y = static_cast<int16_t>(cpu.read16(kA4 - 24780u));
+        const int16_t px    = static_cast<int16_t>(cpu.read16(kA4 - 24452u));
+        const int16_t py    = static_cast<int16_t>(cpu.read16(kA4 - 24454u));
+
+        // 1. Authentic 1990 (all VFX OFF, sharp pixels)
+        auto& s = shell.settings();
+        s.aspect = wof::platform::AspectMode::Original4x3;
+        s.shader = wof::platform::CrtShaderMode::None;
+        s.custom_shader_file.clear();
+        s.vfx_atmosphere = false;
+        s.vfx_dynamic_lighting = false;
+        s.vfx_enhanced_explosions = false;
+        s.vfx_screen_shake = false;
+        wof::platform::VfxTelemetry t;
+        t.in_gameplay = true;
+        t.cam_x = cam_x; t.cam_y = cam_y; t.zoom_shift = 0;
+        t.plane_x = px; t.plane_y = py; t.plane_facing = -1;
+        t.plane_speed = 1220; t.plane_state = 0; t.oil = 0x80;
+        shell.update_vfx(t, 1.0f / 60.0f);
+        shell.present_rgba32(hal.video.framebuffer, wof::runtime::AmigaVideo::kWidth, wof::runtime::AmigaVideo::kHeight);
+        shell.save_viewport_ppm(test_vfx_dir / "vfx_1_authentic.ppm");
+
+        // 2. Modern VFX: Atmospheric Sky & Ocean Shimmer on Carrier
+        s.vfx_atmosphere = true;
+        s.vfx_dynamic_lighting = true;
+        s.vfx_enhanced_explosions = true;
+        s.vfx_screen_shake = false; // keep frame crisp for visual inspection
+        s.vfx_intensity = 1.0f;
+        shell.update_vfx(t, 1.0f / 60.0f);
+        shell.present_rgba32(hal.video.framebuffer, wof::runtime::AmigaVideo::kWidth, wof::runtime::AmigaVideo::kHeight);
+        shell.save_viewport_ppm(test_vfx_dir / "vfx_2_atmosphere.ppm");
+
+        // 3. Modern VFX: Full Combat Action (Explosion + Shockwave + Embers + Water Geyser + Rocket Trail + Muzzle Flash + Ocean Firelight)
+        t.firing_gun = true;
+        t.oil = 0x40;
+        t.new_blast_count = 2;
+        t.new_blast_x[0] = static_cast<int16_t>(cam_x + 235);
+        t.new_blast_y[0] = static_cast<int16_t>(cam_y - 115); // mid-air / deck fireball
+        t.new_blast_x[1] = static_cast<int16_t>(cam_x + 95);
+        t.new_blast_y[1] = 8;                                 // ocean splash geyser
+        t.projectiles[0] = {true, static_cast<int16_t>(cam_x + 195), static_cast<int16_t>(cam_y - 72), 1};
+        shell.update_vfx(t, 1.0f / 60.0f);
+        t.new_blast_count = 0;
+        for (int k = 0; k < 6; ++k) {
+            t.projectiles[0].x = static_cast<int16_t>(t.projectiles[0].x + 5);
+            shell.update_vfx(t, 1.0f / 60.0f);
+        }
+        shell.present_rgba32(hal.video.framebuffer, wof::runtime::AmigaVideo::kWidth, wof::runtime::AmigaVideo::kHeight);
+        shell.save_viewport_ppm(test_vfx_dir / "vfx_3_combat.ppm");
+
+        shell.settings() = orig_settings;
+        std::cout << "VFX_TEST_OK reached_deck=" << reached_deck << " cam=(" << cam_x << "," << cam_y << ")\n";
+        return 0;
+#endif
+    }
 
     if (test_autoland) {
         constexpr uint32_t kA4 = 0x00207ffeu;

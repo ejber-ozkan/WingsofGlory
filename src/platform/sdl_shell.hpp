@@ -43,6 +43,8 @@ struct RecompSettings {
     bool vfx_enhanced_explosions = false;
     bool vfx_screen_shake = false;
     bool vfx_dynamic_lighting = false;
+    bool vfx_atmosphere = false; // Sunlit Pacific sky gradient, horizon haze & animated ocean shimmer
+    float vfx_intensity = 1.0f;  // 0.25 .. 1.50 global VFX intensity scale
 
     ControlMode controls = ControlMode::ClassicAmiga1Button;
     bool input_keyboard = true;
@@ -92,6 +94,33 @@ struct InputState {
     std::vector<AmigaKeyEvent> events;
 };
 
+struct VfxProjectile {
+    bool active = false;
+    int16_t x = 0;
+    int16_t y = 0;
+    uint16_t type = 0; // 0 = bomb, 1 = rocket, 2 = torpedo
+};
+
+struct VfxTelemetry {
+    bool in_gameplay = false;
+    int16_t cam_x = 0;
+    int16_t cam_y = 0;
+    int16_t zoom_shift = 0;
+    int16_t plane_x = 0;
+    int16_t plane_y = 0;
+    int16_t plane_facing = -1;
+    int16_t plane_speed = 0;
+    int16_t plane_pitch = 0;
+    int16_t plane_state = -1;
+    int16_t oil = 0x80;
+    bool firing_gun = false;
+    VfxProjectile projectiles[16] = {};
+    // Up to 8 newly spawned game explosion/smoke positions in world coords
+    int new_blast_count = 0;
+    int16_t new_blast_x[8] = {};
+    int16_t new_blast_y[8] = {};
+};
+
 class SdlShell {
 public:
     SdlShell() = default;
@@ -105,7 +134,9 @@ public:
     static bool run_disk_drop_screen(const std::filesystem::path& out_extract_root);
 
     InputState poll_input();
+    void update_vfx(const VfxTelemetry& telem, float dt_sec);
     void present_rgba32(std::span<const uint32_t> pixels, int width, int height);
+    bool save_viewport_ppm(const std::filesystem::path& out_path) const;
     void push_audio_stereo(const int16_t* samples_lr, int num_frames);
     void pace_frame(int override_fps = 0);
 
@@ -128,6 +159,8 @@ private:
     void update_title();
     void draw_recomp_menu();
     void draw_hud_assists(float vx, float vy, float vw, float vh);
+    void draw_vfx_particles(float vx, float vy, float vw, float vh);
+    void spawn_vfx_explosion(float wx, float wy, float scale, bool water_splash);
     void apply_authentic_preset();
     void apply_modern_preset();
     void open_asset_picker();
@@ -163,8 +196,34 @@ private:
     bool cheat_refuel_repair_req_ = false;
     bool cheat_add_life_req_ = false;
     float shake_energy_ = 0.0f;
+    float damage_flash_ = 0.0f;
     float prev_hot_ratio_ = 0.0f;
     uint32_t frame_counter_ = 0;
+    uint32_t vfx_rng_ = 0x13572468u;
+
+    struct VfxParticle {
+        enum class Kind : uint8_t { Fireball, Ember, Smoke, Shockwave, WaterSpray, Contrail, Muzzle };
+        Kind kind = Kind::Ember;
+        float wx = 0.0f, wy = 0.0f;     // world coordinates
+        float vx = 0.0f, vy = 0.0f;     // world units / sec
+        float age = 0.0f, life = 0.5f;
+        float size = 4.0f, end_size = 12.0f;
+        float r = 1.0f, g = 0.6f, b = 0.1f, a = 1.0f;
+    };
+    struct VfxLight {
+        float wx = 0.0f, wy = 0.0f;
+        float radius = 0.2f;
+        float intensity = 1.0f;
+        float age = 0.0f, life = 0.35f;
+        float r = 1.0f, g = 0.55f, b = 0.15f;
+    };
+    std::vector<VfxParticle> vfx_particles_;
+    std::vector<VfxLight> vfx_lights_;
+    VfxTelemetry vfx_telem_{};
+    VfxProjectile prev_projs_[16] = {};
+    int16_t prev_oil_ = 0x80;
+    int16_t prev_vfx_plane_state_ = -1;
+    float vfx_emit_accum_ = 0.0f;
 
     RecompSettings settings_;
     bool show_menu_ = true;
