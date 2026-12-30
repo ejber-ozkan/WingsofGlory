@@ -200,5 +200,10 @@ echo "[4/4] Reconfiguring CMake & building native wings_recomp (SDL3 + OpenGL 3.
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --target wings_recomp -j"$JOBS"
 
+if [[ -f "build/wings_recomp" && ! -f "wings_recomp" ]]; then
+    cp -f "build/wings_recomp" "wings_recomp"
+    chmod +x "wings_recomp"
+fi
+
 echo ""
-echo "Done! Run: ./build/wings_recomp"
+echo "Done! Launch directly via ./wings_recomp (or ./Launch_WingsOfFury.sh / Launch_WingsOfFury.command)"

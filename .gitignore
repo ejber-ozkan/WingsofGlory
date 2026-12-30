@@ -20,10 +20,18 @@ Disk.1
 # Generated recompiled C++ sources (generated locally from user-supplied binary)
 generated/
 
-# Build outputs & runtime caches
+# Build outputs, locally built executables, & runtime caches
 build/
 out/
 cmake-build-*/
+/wings_recomp
+/wings_recomp.exe
+/wof_extract
+/wof_extract.exe
+/m68k_recomp
+/m68k_recomp.exe
+*.exe
+*.pdb
 imgui.ini
 settings.ini
 *.ppm

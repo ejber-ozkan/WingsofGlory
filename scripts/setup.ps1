@@ -189,4 +189,9 @@ Write-Host "`n[4/4] Reconfiguring CMake & building native wings_recomp (SDL3 + O
 cmake -B build
 cmake --build build --config Release --target wings_recomp
 
-Write-Host "`nDone! Run: .\build\Release\wings_recomp.exe (or use .\Launch_WingsOfFury.bat)" -ForegroundColor Green
+$BuiltExe = if (Test-Path "build\Release\wings_recomp.exe") { "build\Release\wings_recomp.exe" } elseif (Test-Path "build\wings_recomp.exe") { "build\wings_recomp.exe" } else { $null }
+if ($BuiltExe -and -not (Test-Path "wings_recomp.exe")) {
+    Copy-Item -Force $BuiltExe "wings_recomp.exe"
+}
+
+Write-Host "`nDone! Launch directly via .\wings_recomp.exe (or .\Launch_WingsOfFury.bat)" -ForegroundColor Green

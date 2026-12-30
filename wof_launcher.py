@@ -148,18 +148,69 @@ def check_dependencies() -> list[tuple[str, bool, bool, str]]:
     return results
 
 
+def has_extracted_assets() -> bool:
+    game_dir = REPO_ROOT / "extracted" / "Wings_of_Fury"
+    if not game_dir.is_dir():
+        return False
+    for name in ("wings", "Wings"):
+        if (game_dir / name).is_file():
+            return True
+    try:
+        return any(p.is_file() and p.name.lower() == "wings" for p in game_dir.iterdir())
+    except OSError:
+        return False
+
+
 def find_built_exe(name: str) -> Path | None:
     ext = ".exe" if platform.system() == "Windows" else ""
-    candidates = [
+    candidates: list[Path] = []
+    if name == "wings_recomp":
+        candidates.append(REPO_ROOT / f"{name}{ext}")
+    candidates.extend([
         REPO_ROOT / "build" / "Release" / f"{name}{ext}",
         REPO_ROOT / "build" / f"{name}{ext}",
         REPO_ROOT / "build" / "default" / f"{name}{ext}",
         REPO_ROOT / "build" / "msvc" / "Release" / f"{name}{ext}",
-    ]
+    ])
     for c in candidates:
         if c.is_file():
             return c
     return None
+
+
+def stage_root_executable() -> Path | None:
+    """Ensure the locally built wings_recomp executable is copied to the main folder."""
+    ext = ".exe" if platform.system() == "Windows" else ""
+    root_exe = REPO_ROOT / f"wings_recomp{ext}"
+    build_candidates = [
+        REPO_ROOT / "build" / "Release" / f"wings_recomp{ext}",
+        REPO_ROOT / "build" / f"wings_recomp{ext}",
+        REPO_ROOT / "build" / "default" / f"wings_recomp{ext}",
+        REPO_ROOT / "build" / "msvc" / "Release" / f"wings_recomp{ext}",
+    ]
+    newest_build: Path | None = None
+    for c in build_candidates:
+        if c.is_file():
+            if newest_build is None or c.stat().st_mtime > newest_build.stat().st_mtime:
+                newest_build = c
+
+    if newest_build is not None:
+        try:
+            need_copy = (
+                not root_exe.is_file()
+                or newest_build.stat().st_mtime > root_exe.stat().st_mtime
+                or newest_build.stat().st_size != root_exe.stat().st_size
+            )
+            if need_copy:
+                shutil.copy2(newest_build, root_exe)
+                if platform.system() != "Windows":
+                    root_exe.chmod(root_exe.stat().st_mode | 0o755)
+        except OSError:
+            # If root_exe is currently running/locked on Windows, fall back to build copy
+            return root_exe if root_exe.is_file() else newest_build
+        return root_exe
+
+    return root_exe if root_exe.is_file() else None
 
 
 def open_folder_in_os(path: Path) -> None:
@@ -189,10 +240,11 @@ class WofLauncherApp:
 
         self._configure_styles()
         self._build_ui()
+        stage_root_executable()
         self._refresh_deps()
         self._refresh_ready_state()
 
-        self.root.bind("<Return>", lambda _e: self._on_choose_file() if not self.busy else None)
+        self.root.bind("<Return>", lambda _e: self._on_enter_key() if not self.busy else None)
         self.root.bind("<F5>", lambda _e: self._on_build_or_play() if not self.busy else None)
         self.root.bind("<Escape>", lambda _e: self._on_exit())
 
@@ -266,7 +318,7 @@ class WofLauncherApp:
         self.choose_btn = tk.Button(
             btn_row,
             text="Choose Amiga Disk / Archive",
-            command=self._on_choose_file,
+            command=self._on_primary_btn,
             bg=ACCENT_MINT, fg=ACCENT_TEXT,
             activebackground=ACCENT_HOV, activeforeground=ACCENT_TEXT,
             relief="flat", bd=0, padx=26, pady=12,
@@ -291,13 +343,13 @@ class WofLauncherApp:
         )
         self.asset_status_lbl.pack(pady=(4, 14))
 
-        # Action Row (Build & Play / Play / Cancel / Export / Folders)
+        # Action Row (Build & Play / Rebuild / Export / Cancel)
         act_row = tk.Frame(self.card, bg=BG_CARD)
         act_row.pack(pady=(0, 12))
 
         self.build_play_btn = tk.Button(
             act_row, text="Build & Play Wings of Fury",
-            command=self._on_build_or_play,
+            command=self._on_secondary_action,
             bg="#1d4ed8", fg="#ffffff",
             activebackground="#2563eb", activeforeground="#ffffff",
             relief="flat", bd=0, padx=22, pady=10,
@@ -386,10 +438,11 @@ class WofLauncherApp:
         ftr = tk.Frame(self.root, bg=BG_ROOT, padx=32, pady=12)
         ftr.pack(fill="x", side="bottom")
 
-        tk.Label(
+        self.footer_hint_lbl = tk.Label(
             ftr, text="Enter  Choose file   •   F5  Build & Play   •   Esc  Exit   •   GNU GPL v3.0",
             bg=BG_ROOT, fg=TEXT_DIM, font=("Segoe UI", 9)
-        ).pack(side="left")
+        )
+        self.footer_hint_lbl.pack(side="left")
 
         for label, cb in (
             ("Log", self._toggle_log),
@@ -436,23 +489,109 @@ class WofLauncherApp:
         else:
             self.install_deps_btn.configure(state="normal")
 
-    def _refresh_ready_state(self) -> None:
+    def _is_game_built(self) -> tuple[bool, Path | None]:
         wings_exe = find_built_exe("wings_recomp")
-        has_assets = (REPO_ROOT / "extracted" / "Wings_of_Fury" / "wings").is_file()
-        if wings_exe and has_assets and self.selected_asset is None:
+        ready = (wings_exe is not None) and has_extracted_assets()
+        return ready, wings_exe
+
+    def _on_enter_key(self) -> None:
+        ready, wings_exe = self._is_game_built()
+        if ready and wings_exe and self.selected_asset is None:
+            self._launch_game(wings_exe)
+        elif self.selected_asset is not None:
+            self._on_build_or_play()
+        else:
+            self._on_choose_file()
+
+    def _on_primary_btn(self) -> None:
+        ready, wings_exe = self._is_game_built()
+        if ready and wings_exe and self.selected_asset is None:
+            self._launch_game(wings_exe)
+        else:
+            self._on_choose_file()
+
+    def _on_secondary_action(self) -> None:
+        ready, _wings_exe = self._is_game_built()
+        if ready and self.selected_asset is None:
+            self._on_choose_file()
+        else:
+            self._on_build_or_play()
+
+    def _refresh_ready_state(self) -> None:
+        ready, wings_exe = self._is_game_built()
+        if ready and wings_exe and self.selected_asset is None:
+            exe_display = wings_exe.name
+            self.drop_title.configure(text="Wings of Fury is Ready to Play")
+            self.drop_sub.configure(
+                text=f"Local native build detected ({exe_display} is ready in the main folder).\n"
+                     f"Click Play below, double-click {exe_display} directly anytime, or pick a disk to rebuild."
+            )
+            self.choose_btn.configure(
+                text="▶  Play Wings of Fury",
+                bg=ACCENT_MINT, fg=ACCENT_TEXT,
+                activebackground=ACCENT_HOV, activeforeground=ACCENT_TEXT,
+                state="normal"
+            )
+            self.folder_btn.configure(text="Rebuild from Folder...", state="normal")
             self.build_play_btn.configure(
-                text="Play Wings of Fury", bg="#059669", activebackground="#10b981", state="normal"
+                text="Rebuild from Disk / Archive...",
+                bg=BG_CARD_HI, fg=TEXT_MAIN,
+                activebackground=BORDER_SUB, activeforeground=TEXT_MAIN,
+                state="normal"
             )
             self.asset_status_lbl.configure(
-                text=f"✓ Ready to play! Local build found ({wings_exe.name}). Or choose a disk above to rebuild.",
+                text=f"✓ Built & Ready  —  {exe_display}  +  extracted/Wings_of_Fury/",
                 fg=STATUS_OK
             )
+            self.footer_hint_lbl.configure(
+                text="Enter  Play   •   F5  Play   •   Esc  Exit   •   GNU GPL v3.0"
+            )
         elif self.selected_asset is not None:
+            self.drop_title.configure(
+                text="Ready to Rebuild Wings of Fury" if ready else "Drop or choose your Amiga disk here"
+            )
+            self.drop_sub.configure(
+                text="Select your legally obtained ADF, WHDLoad Disk.1, ZIP, LHA archive, or extracted folder.\n"
+                     "Nothing copyrighted is included in this repository — everything builds locally on your machine."
+            )
+            self.choose_btn.configure(
+                text="Choose Different Disk / Archive",
+                bg=BG_CARD_HI, fg=TEXT_MAIN,
+                activebackground=BORDER_SUB, activeforeground=TEXT_MAIN,
+                state="normal"
+            )
+            self.folder_btn.configure(text="Choose Folder...", state="normal")
             self.build_play_btn.configure(
-                text="Build & Play Wings of Fury", bg="#1d4ed8", activebackground="#2563eb", state="normal"
+                text="Rebuild & Play Wings of Fury" if ready else "Build & Play Wings of Fury",
+                bg=ACCENT_MINT, fg=ACCENT_TEXT,
+                activebackground=ACCENT_HOV, activeforeground=ACCENT_TEXT,
+                state="normal"
+            )
+            self.footer_hint_lbl.configure(
+                text="Enter  Build & Play   •   F5  Build & Play   •   Esc  Exit   •   GNU GPL v3.0"
             )
         else:
-            self.build_play_btn.configure(state="disabled")
+            self.drop_title.configure(text="Drop or choose your Amiga disk here")
+            self.drop_sub.configure(
+                text="Select your legally obtained ADF, WHDLoad Disk.1, ZIP, LHA archive, or extracted folder.\n"
+                     "Nothing copyrighted is included in this repository — everything builds locally on your machine."
+            )
+            self.choose_btn.configure(
+                text="Choose Amiga Disk / Archive",
+                bg=ACCENT_MINT, fg=ACCENT_TEXT,
+                activebackground=ACCENT_HOV, activeforeground=ACCENT_TEXT,
+                state="normal"
+            )
+            self.folder_btn.configure(text="Choose Folder...", state="normal")
+            self.build_play_btn.configure(
+                text="Build & Play Wings of Fury",
+                bg="#1d4ed8", fg="#ffffff",
+                activebackground="#2563eb", activeforeground="#ffffff",
+                state="disabled"
+            )
+            self.footer_hint_lbl.configure(
+                text="Enter  Choose file   •   F5  Build & Play   •   Esc  Exit   •   GNU GPL v3.0"
+            )
 
     def _on_dnd_drop(self, event: object) -> None:
         if self.busy:
@@ -615,9 +754,8 @@ class WofLauncherApp:
     def _on_build_or_play(self) -> None:
         if self.busy:
             return
-        wings_exe = find_built_exe("wings_recomp")
-        has_assets = (REPO_ROOT / "extracted" / "Wings_of_Fury" / "wings").is_file()
-        if self.selected_asset is None and wings_exe and has_assets:
+        ready, wings_exe = self._is_game_built()
+        if self.selected_asset is None and ready and wings_exe:
             self._launch_game(wings_exe)
             return
 
@@ -810,7 +948,8 @@ class WofLauncherApp:
                 self._finish_ui("Native build failed — check Log.", 0)
                 return
 
-            wings_exe = find_built_exe("wings_recomp")
+            wings_exe = stage_root_executable() or find_built_exe("wings_recomp")
+            self.selected_asset = None
             self._finish_ui("Build complete! Launching Wings of Fury...", 100)
             if wings_exe:
                 self.root.after(200, lambda: self._launch_game(wings_exe))

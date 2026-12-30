@@ -25,7 +25,7 @@ jobs:
               exit 1
             fi
           done
-          FOUND=$(find . -maxdepth 5 -type f \( -iname '*.adf' -o -iname '*.lha' -o -iname '*.lzh' -o -iname '*.ipf' -o -iname '*.dms' -o -iname '*.zip' -o -iname 'Disk.1' -o -iname '*.Slave' -o -iname 'wings_recomp.cpp' \))
+          FOUND=$(find . -maxdepth 5 -type f \( -iname '*.adf' -o -iname '*.lha' -o -iname '*.lzh' -o -iname '*.ipf' -o -iname '*.dms' -o -iname '*.zip' -o -iname 'Disk.1' -o -iname '*.Slave' -o -iname 'wings_recomp.cpp' -o -iname 'wings_recomp' -o -iname 'wings_recomp.exe' \))
           if [ -n "$FOUND" ]; then
             echo "ERROR: Forbidden Amiga disk/archive or lifted game source committed:"
             echo "$FOUND"

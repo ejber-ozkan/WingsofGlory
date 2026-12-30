@@ -309,9 +309,10 @@ int main(int argc, char** argv) {
     bool headless = false;
     bool cli_enable_overrides = false;
 
+    bool custom_asset_dir = false;
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
-        if (arg == "--assets" && i + 1 < argc) asset_dir = argv[++i];
+        if (arg == "--assets" && i + 1 < argc) { asset_dir = argv[++i]; custom_asset_dir = true; }
         else if (arg == "--overrides" && i + 1 < argc) { override_dir = argv[++i]; cli_enable_overrides = true; }
         else if (arg == "--steps" && i + 1 < argc) { max_steps = std::stoull(argv[++i]); headless = true; }
         else if (arg == "--sim-frames" && i + 1 < argc) { sim_frames = std::stoi(argv[++i]); headless = true; }
@@ -320,13 +321,36 @@ int main(int argc, char** argv) {
         else if (arg == "--headless") headless = true;
     }
 
-    const auto wings_path = asset_dir / "wings";
+    // If launched directly (e.g. double-clicking wings_recomp.exe or via shortcut) from a different CWD,
+    // locate the main folder next to the executable so extracted/, overrides/, and shaders/ resolve cleanly.
+    if (!custom_asset_dir && !std::filesystem::exists(asset_dir) && argc > 0 && argv[0] && argv[0][0] != '\0') {
+        std::error_code ec;
+        std::filesystem::path exe_dir = std::filesystem::weakly_canonical(argv[0], ec).parent_path();
+        for (int depth = 0; depth < 3 && !exe_dir.empty(); ++depth) {
+            if (std::filesystem::exists(exe_dir / "extracted", ec) ||
+                std::filesystem::exists(exe_dir / "shaders", ec)) {
+                std::filesystem::current_path(exe_dir, ec);
+                break;
+            }
+            exe_dir = exe_dir.parent_path();
+        }
+    }
+
+    auto resolve_wings_binary = [](const std::filesystem::path& dir) -> std::filesystem::path {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(dir / "wings", ec)) return dir / "wings";
+        if (std::filesystem::is_regular_file(dir / "Wings", ec)) return dir / "Wings";
+        return dir / "wings";
+    };
+
+    auto wings_path = resolve_wings_binary(asset_dir);
 #ifdef WOF_HAS_SDL3
     if (!headless && !std::filesystem::exists(wings_path)) {
         const auto extract_root = asset_dir.has_parent_path() ? asset_dir.parent_path() : std::filesystem::path("extracted");
         if (!wof::platform::SdlShell::run_disk_drop_screen(extract_root)) {
             return 0;
         }
+        wings_path = resolve_wings_binary(asset_dir);
     }
 #endif
     std::ifstream in(wings_path, std::ios::binary | std::ios::ate);

@@ -94,6 +94,8 @@ Both the **GUI Launcher** (**Install Missing Dependencies** button) and the **CL
 
 Click **Choose Amiga Disk / Archive**, select your legally obtained copy of *Wings of Fury*, then click **Build & Play Wings of Fury**.
 
+Once built, `wings_recomp.exe` (Windows) or `./wings_recomp` (macOS/Linux) is placed right in the main folder so you can launch the game directly, and the GUI launcher automatically recognizes your build and opens in **Ready to Play** mode on future restarts.
+
 ### Option 2 — CLI Setup Scripts
 - **Windows (PowerShell):**
   ```powershell

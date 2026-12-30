@@ -129,4 +129,12 @@ if(EXISTS "${WOF_GENERATED_WINGS}")
     if(EXISTS "${WOF_GENERATED_SONGPLAY}" AND EXISTS "${WOF_GENERATED_WOFSONGS}")
         target_compile_definitions(wings_recomp PRIVATE WOF_HAS_AUDIO_MODULES=1)
     endif()
+
+    # Copy the locally built executable into the main folder for direct double-click launch
+    add_custom_command(TARGET wings_recomp POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:wings_recomp>"
+            "${CMAKE_SOURCE_DIR}/$<TARGET_FILE_NAME:wings_recomp>"
+        COMMENT "Copying $<TARGET_FILE_NAME:wings_recomp> to main folder for direct launch"
+    )
 endif()
