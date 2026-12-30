@@ -1,0 +1,41 @@
+# Copyrighted original assets & user-supplied archives — NEVER commit
+OriginalAssets/
+extracted/
+overrides/
+overrides_dump/
+*.adf
+*.ADF
+*.ipf
+*.IPF
+*.dms
+*.DMS
+*.lha
+*.LHA
+*.zip
+*.ZIP
+Disk.1
+*.Slave
+*.slave
+
+# Generated recompiled C++ sources (generated locally from user-supplied binary)
+generated/
+
+# Build outputs & runtime caches
+build/
+out/
+cmake-build-*/
+imgui.ini
+settings.ini
+*.ppm
+*.log
+
+# IDE & OS files
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc

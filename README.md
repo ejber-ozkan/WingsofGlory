@@ -1,0 +1,142 @@
+# Wings of Fury — Static Recompilation (v0.1)
+
+A cross-platform (**Windows, macOS, Linux**) **C++20 static recompilation** project for the Commodore Amiga version of **Wings of Fury (1990, Broderbund / Unlimited Software Inc.)**, licensed under **GNU GPL v3.0**.
+
+> ### Important Copyright & Bring Your Own Files (BYOF) Notice
+> This repository contains **zero copyrighted game data, disk images, graphics, maps, sound effects, music, or lifted game code**. We do **not** distribute pre-built game executables.
+>
+> To play, supply your own legally obtained Amiga copy of *Wings of Fury* (ADF, WHDLoad `Disk.1`, ZIP, or LHA — see [CHECKSUMS.md](CHECKSUMS.md)) and use the included cross-platform GUI Launcher or setup scripts to verify, extract, lift, and compile locally on your own machine.
+
+---
+
+## Features in v0.1
+
+### Exact Amiga Static Recompilation Core
+- **Automated MC68000 → C++20 Static Lifter (`m68k_recomp`):** Lifts the canonical 94,292-byte `wings` game binary plus the `songplay` & `wofsongs` audio modules directly into native C++20.
+- **AmigaOS & OCS Chipset HAL:** Minimal clean-room implementations of Exec, DOS, Graphics, `ciaa.resource`, complete `mathffp.library`, Copper list rasterizer (5 bpp Lo-Res playfield + 4 bpp Hi-Res cockpit split-screen), 16-bit Blitter, and 4-channel 44.1 kHz stereo Paula DMA audio with Level-4 audio interrupt dispatch.
+- **Authentic Amiga Timing:** Gameplay animations (deck crewman, US flag, radar dishes, enemy soldiers, smoke, carrier elevator) locked 1:1 with `wings`'s native 4-VBlank physics clock, while intro scrolling text, menus, VBlank cockpit ticker, and Paula audio run at full 50/60 Hz.
+
+### Cross-Platform GUI Builder & Launcher
+- **Drop-Your-Disks Setup UI (`wof_launcher.py`):** Modern cross-platform graphical launcher for Windows, macOS, and Linux (`Launch_WingsOfFury.bat`, `Launch_WingsOfFury.command`, `Launch_WingsOfFury.sh`):
+  - Choose or drop your Amiga `.adf`, WHDLoad `Disk.1`, `.zip`, `.lha`, or extracted `Wings_of_Fury/` folder.
+  - Built-in SHA-256 checksum verification against [CHECKSUMS.md](CHECKSUMS.md).
+  - Automatic dependency detection with direct download links and optional one-click dependency installation.
+  - Live progress bar, collapsible build log, one-click PNG/WAV export, and quick shortcuts to `overrides/` and `shaders/`.
+- **Native In-App Disk Dropper:** If `wings_recomp` is launched without extracted assets, its SDL3 window displays a native drag-and-drop disk importer.
+
+### In-Game Recomp Menu (`F1` / `Tab` / Gamepad `Back` or `Share`)
+All enhancements are optional, auto-saved to your OS user preferences (`settings.ini`), and include one-click **Authentic 1990** and **Modern Enhanced** presets:
+
+- **Display & Aspect Ratio:**
+  - **Amiga Original 4:3** or **Widescreen 16:9** (hotkey `F2`)
+  - Fullscreen toggle (`F11`) and optional Integer Scaling
+  - Frame pacing selector: **50 Hz (Original PAL)**, **60 Hz (NTSC / Smooth)**, or **120 Hz**
+- **GPU CRT Shaders (OpenGL 3.3 / GLSL):**
+  - Built-in presets: **None (Sharp 1990 Pixels)**, **CRT-Easymode**, **CRT-Lottes**, and **CRT-Geom** with live sliders for scanlines, shadow mask, curvature, and phosphor bloom
+  - **Custom `shaders/*.glsl` Drop-In Loader:** Drop any `#version 330 core` fragment shader into [`shaders/`](shaders/README.md) (including free shaders adapted from [`libretro/slang-shaders/crt`](https://github.com/libretro/slang-shaders/tree/master/crt)) and click **Reload** live; ships with two GPL-3.0 examples (`amiga_1084s_warm.glsl`, `night_vision_green.glsl`)
+- **Optional Modern VFX:**
+  - Dynamic explosion & muzzle lighting, hit screen shake, and enhanced explosion glow
+- **Controls & Accessibility:**
+  - Full **Xbox, PlayStation (PS4 / PS5), and Nintendo Switch** gamepad support via SDL3 HIDAPI, plus independent **Keyboard / Mouse / Gamepad** toggles for menus and flight
+  - **Classic Amiga 1-Button** mode or **Modern Assisted** mode (separate Machine Gun and instant Ordnance fire button)
+  - **Auto-Takeoff & Turn Toward Mission:** Closed-loop carrier takeoff autopilot (auto-engages after weapon selection or press `T` / Gamepad `Y` on deck; move stick/arrows anytime to take manual control)
+  - **Intuitive Up/Down Flight:** Pressing Up alone climbs smoothly and releasing Down auto-levels your nose back to `0°` (while keeping the classic carrier landing flare on low carrier approaches)
+  - **Auto-Slowdown Near Enemy Islands:** Automatically trims airspeed to safe non-stalling cruise (`1015`) and gently eases approach pace (`50%`–`100%` slider) when nearing or flying over active enemy islands while keeping full freedom to turn, climb, dive, and fire
+  - **Carrier Landing Glide-Slope** & **Torpedo Release Altitude** HUD overlays
+  - **Skip Intro on Launch** toggle
+
+### Bring Your Own Images & Audio (`overrides/`)
+- **One-Click Asset Exporter:** Run `wof_extract --dump-pngs` or click **Export Editable PNGs & WAVs...** in the Recomp Menu / Launcher to export:
+  - All **12 IFF screens** (`screens/*.png`)
+  - All **1,049 named `PPkc` sprites** across all 12 banks (`shapes/<bank>/<sprite>.png`, transparent alpha)
+  - All **8 Paula SFX** (`sounds/*.wav`) + `manifest.json`
+- **Live Transparent Override Loader:** Copy any edited PNG or WAV into `overrides/` (keeping `screens/`, `shapes/<bank>/`, or `sounds/` paths) and enable **Custom PNG/WAV Overrides** in the Recomp Menu. Overridden files are automatically quantized and re-encoded into native Amiga `ILBM`, `PPkc`/`Rpck`, or 8-bit Paula PCM at load time.
+
+---
+
+## Dependencies & Download Links
+
+> **Open-source C++ libraries fetched automatically by CMake during build:** [SDL3 (`release-3.2.8`)](https://github.com/libsdl-org/SDL), [Dear ImGui (`v1.91.8`)](https://github.com/ocornut/imgui), and [stb](https://github.com/nothings/stb). You do not need to download them manually.
+
+| Dependency | Required? | Download Link | Notes |
+| :--- | :--- | :--- | :--- |
+| **CMake 3.20+** | Required | https://cmake.org/download/ | Cross-platform build generator |
+| **Git** | Required | https://git-scm.com/downloads | Used by CMake FetchContent for SDL3, ImGui, stb |
+| **C++20 Compiler** | Required | **Windows:** [Visual Studio 2022 Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) *(Desktop C++ workload)*<br>**macOS:** [Xcode Command Line Tools](https://developer.apple.com/xcode/resources/) (`xcode-select --install`)<br>**Linux:** GCC 12+ or Clang 15+ | Compiles tools and your local `wings_recomp` binary |
+| **Python 3 (with Tkinter)** | Optional *(for GUI Launcher)* | https://www.python.org/downloads/ | Powers `wof_launcher.py` (pre-installed on most macOS/Linux systems) |
+| **7-Zip / `lhasa` / `unar`** | Optional *(only for `.lha`)* | https://www.7-zip.org/download.html | Only needed if supplying a WHDLoad `.lha` archive |
+
+### Optional One-Command Dependency Installers
+
+Both the **GUI Launcher** (**Install Missing Dependencies** button) and the **CLI setup scripts** (`-InstallDepsOnly` / `--install-deps-only`) can install missing tools automatically:
+
+- **Windows (PowerShell + `winget`):**
+  ```powershell
+  pwsh -File scripts\setup.ps1 -InstallDepsOnly
+  ```
+- **macOS (Xcode CLT + [Homebrew](https://brew.sh/)):**
+  ```bash
+  ./scripts/setup.sh --install-deps-only
+  ```
+- **Linux (`apt`, `dnf`, or `pacman` — installs compiler, CMake, Git, OpenGL/X11/Wayland/ALSA/PulseAudio dev libs, `lhasa`, and `python3-tk`):**
+  ```bash
+  ./scripts/setup.sh --install-deps-only
+  ```
+
+---
+
+## Quick Start
+
+### Option 1 — Cross-Platform GUI Launcher (Recommended)
+- **Windows:** Double-click `Launch_WingsOfFury.bat` (or drag your `.adf` / `Disk.1` / `.zip` / `.lha` directly onto `Launch_WingsOfFury.bat`)
+- **macOS:** Double-click `Launch_WingsOfFury.command` (or run `python3 wof_launcher.py`)
+- **Linux:** Run `./Launch_WingsOfFury.sh` (or `python3 wof_launcher.py`)
+
+Click **Choose Amiga Disk / Archive**, select your legally obtained copy of *Wings of Fury*, then click **Build & Play Wings of Fury**.
+
+### Option 2 — CLI Setup Scripts
+- **Windows (PowerShell):**
+  ```powershell
+  pwsh -File scripts\setup.ps1 "C:\path\to\WingsOfFury_v1.0.zip"
+  ```
+- **macOS / Linux:**
+  ```bash
+  ./scripts/setup.sh /path/to/WingsOfFury_v1.0.zip
+  ```
+
+### Option 3 — Manual Clean-Room Tools Build (No Assets Required)
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --target wof_extract m68k_recomp
+
+# Verify, inspect, extract, and export editable PNGs/WAVs
+./build/wof_extract --verify    path/to/Disk.1
+./build/wof_extract --inspect   path/to/Disk.1
+./build/wof_extract --extract   path/to/Disk.1 extracted
+./build/wof_extract --dump-pngs extracted/Wings_of_Fury overrides_dump
+```
+
+---
+
+## Controls Quick Reference
+
+| Action | Keyboard | Gamepad (Xbox / PS4 / PS5) |
+| :--- | :--- | :--- |
+| Fly / Climb / Dive / Turn | Arrow Keys or `W A S D` | Left Stick or D-Pad |
+| Machine Gun / Menu Select | `Space`, `Z`, `Ctrl`, or `Enter` | `A` / `Cross` or Right Trigger |
+| Ordnance (Modern Assisted) | `X` or `Left Shift` | `B` / `Circle`, `X` / `Square`, or Left Trigger |
+| Carrier Auto-Takeoff | `T` *(or automatic on deck)* | `Y` / `Triangle` |
+| Pause Game | `P` | `Start` / `Options` |
+| Recomp Menu | `F1` or `Tab` | `Back` / `Share` / `Guide` |
+| Toggle 4:3 ↔ 16:9 | `F2` | Recomp Menu |
+| Toggle Fullscreen | `F11` | Recomp Menu |
+
+---
+
+## Supported Original Releases
+
+See [CHECKSUMS.md](CHECKSUMS.md) for the verified SHA-256, MD5, and CRC32 hashes of supported Broderbund ADF and WHDLoad releases.
+
+## License
+
+This project's source code and shaders are licensed under the **GNU General Public License v3.0 (GPL-3.0-or-later)** — see [LICENSE](LICENSE).

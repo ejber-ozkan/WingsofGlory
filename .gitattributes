@@ -1,0 +1,15 @@
+# Enforce consistent line endings across Windows, macOS, and Linux
+* text=auto eol=lf
+
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.sh text eol=lf
+*.command text eol=lf
+*.py text eol=lf
+*.cpp text eol=lf
+*.hpp text eol=lf
+*.glsl text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
+CMakeLists.txt text eol=lf
+CMakePresets.json text eol=lf

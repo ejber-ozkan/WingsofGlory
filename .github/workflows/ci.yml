@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Clean-room CI build verification for Windows, macOS, and Linux.
+# NOTE: Only copyright-free tools (wof_assets, wof_runtime, wof_extract, m68k_recomp)
+# are compiled in CI. No copyrighted game assets or lifted game binaries are ever built
+# or distributed by GitHub Actions — end users lift & compile locally from their own disk.
+name: Cross-Platform Clean-Room Build & Copyright Check
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+
+jobs:
+  copyright-hygiene:
+    name: Copyright Hygiene Guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify zero copyrighted assets or lifted code in repository
+        run: |
+          set -e
+          for dir in OriginalAssets extracted generated overrides overrides_dump; do
+            if [ -e "$dir" ]; then
+              echo "ERROR: Forbidden copyrighted/generated directory '$dir' exists in repo!"
+              exit 1
+            fi
+          done
+          FOUND=$(find . -maxdepth 5 -type f \( -iname '*.adf' -o -iname '*.lha' -o -iname '*.lzh' -o -iname '*.ipf' -o -iname '*.dms' -o -iname '*.zip' -o -iname 'Disk.1' -o -iname '*.Slave' -o -iname 'wings_recomp.cpp' \))
+          if [ -n "$FOUND" ]; then
+            echo "ERROR: Forbidden Amiga disk/archive or lifted game source committed:"
+            echo "$FOUND"
+            exit 1
+          fi
+          echo "Copyright hygiene check passed: zero copyrighted assets or lifted code present."
+
+  build-tools:
+    name: Build Clean-Room Tools (${{ matrix.os }})
+    needs: copyright-hygiene
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ windows-latest, macos-latest, ubuntu-latest ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure CMake (clean-room tools only)
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DWOF_ENABLE_SDL3=OFF
+
+      - name: Build wof_assets, wof_runtime, wof_extract, m68k_recomp
+        run: cmake --build build --config Release --parallel
+
+      - name: Smoke-test Python GUI launcher syntax
+        run: python3 -m py_compile wof_launcher.py || python -m py_compile wof_launcher.py
