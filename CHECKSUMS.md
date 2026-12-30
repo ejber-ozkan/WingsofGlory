@@ -1,4 +1,4 @@
-# Supported Original Asset Checksums
+# WingsofGlory (a Wings of Fury Recomp) — Supported Original Asset Checksums
 
 This project does **not** include copyrighted game assets. To run or build the recompiled game, supply your own legally obtained copy of **Wings of Fury (1990, Broderbund)** for the Commodore Amiga in one of the verified formats below.
 

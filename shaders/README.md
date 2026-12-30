@@ -1,4 +1,4 @@
-# Custom GLSL Shaders (`shaders/`)
+# WingsofGlory (a Wings of Fury Recomp) — Custom GLSL Shaders (`shaders/`)
 
 Drop any OpenGL 3.3 Core (`#version 330 core`) fragment shader (`*.glsl` or `*.frag`) into this folder and click **Reload** in the Recomp Menu (`F1` / `Tab`) -> **GPU CRT Shaders** to load it live.
 

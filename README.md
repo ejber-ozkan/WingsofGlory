@@ -1,4 +1,4 @@
-# Wings of Fury — Static Recompilation (v0.1)
+# WingsofGlory (a Wings of Fury Recomp) — v0.1
 
 A cross-platform (**Windows, macOS, Linux**) **C++20 static recompilation** project for the Commodore Amiga version of **Wings of Fury (1990, Broderbund / Unlimited Software Inc.)**, licensed under **GNU GPL v3.0**.
 
