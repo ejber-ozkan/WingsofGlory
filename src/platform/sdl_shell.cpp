@@ -542,6 +542,7 @@ void SdlShell::load_settings() {
         try {
             if      (k == "aspect")                settings_.aspect = static_cast<AspectMode>(std::stoi(v));
             else if (k == "target_fps")            settings_.target_fps = std::stoi(v);
+            else if (k == "smooth_motion")         settings_.smooth_motion = (std::stoi(v) != 0);
             else if (k == "integer_scale")         settings_.integer_scale = (std::stoi(v) != 0);
             else if (k == "fullscreen")            settings_.fullscreen = (std::stoi(v) != 0);
             else if (k == "shader")                settings_.shader = static_cast<CrtShaderMode>(std::stoi(v));
@@ -578,6 +579,7 @@ void SdlShell::save_settings() const {
     if (!out) return;
     out << "aspect=" << static_cast<int>(settings_.aspect) << "\n"
         << "target_fps=" << settings_.target_fps << "\n"
+        << "smooth_motion=" << (settings_.smooth_motion ? 1 : 0) << "\n"
         << "integer_scale=" << (settings_.integer_scale ? 1 : 0) << "\n"
         << "fullscreen=" << (settings_.fullscreen ? 1 : 0) << "\n"
         << "shader=" << static_cast<int>(settings_.shader) << "\n"
@@ -639,6 +641,7 @@ void SdlShell::update_title() {
 void SdlShell::apply_authentic_preset() {
     settings_.aspect = AspectMode::Original4x3;
     settings_.target_fps = 50;
+    settings_.smooth_motion = false;
     settings_.shader = CrtShaderMode::None;
     settings_.custom_shader_file.clear();
     custom_shader_idx_ = -1;
@@ -657,6 +660,7 @@ void SdlShell::apply_authentic_preset() {
 void SdlShell::apply_modern_preset() {
     settings_.aspect = AspectMode::Widescreen16x9;
     settings_.target_fps = 60;
+    settings_.smooth_motion = true;
     settings_.shader = CrtShaderMode::CrtLottes;
     settings_.scanline_strength = 0.35f;
     settings_.crt_curvature = 0.08f;
@@ -750,6 +754,8 @@ void SdlShell::draw_recomp_menu() {
             if (ImGui::Combo("Frame Pacing", &fps_idx, fps_items, 3)) {
                 settings_.target_fps = (fps_idx == 0) ? 50 : (fps_idx == 1) ? 60 : 120;
             }
+            ImGui::Checkbox("Smooth Motion (F3) - 50/60/120 FPS Interpolation", &settings_.smooth_motion);
+            ImGui::TextDisabled("  Interpolates scrolling, aircraft, projectiles & particles while keeping authentic 1990 physics.");
         }
 
         if (ImGui::CollapsingHeader("GPU CRT Shaders (OpenGL 3.3 / GLSL)", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -950,6 +956,9 @@ InputState SdlShell::poll_input() {
                     settings_.aspect = (settings_.aspect == AspectMode::Original4x3)
                         ? AspectMode::Widescreen16x9 : AspectMode::Original4x3;
                     update_title();
+                    continue;
+                } else if (ev.key.scancode == SDL_SCANCODE_F3) {
+                    settings_.smooth_motion = !settings_.smooth_motion;
                     continue;
                 } else if (ev.key.scancode == SDL_SCANCODE_F11) {
                     settings_.fullscreen = !settings_.fullscreen;

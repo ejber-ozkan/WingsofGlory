@@ -28,7 +28,8 @@ enum class ControlMode : int {
 
 struct RecompSettings {
     AspectMode aspect = AspectMode::Original4x3;
-    int target_fps = 50; // 50 (PAL), 60 (NTSC), 120 (Smooth)
+    int target_fps = 60; // 50 (PAL), 60 (NTSC), 120 (High Refresh)
+    bool smooth_motion = true; // Sub-tick 50/60/120 FPS camera & sprite interpolation
     bool integer_scale = false;
     bool fullscreen = false;
 

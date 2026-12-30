@@ -30,7 +30,8 @@ All enhancements are optional, auto-saved to your OS user preferences (`settings
 - **Display & Aspect Ratio:**
   - **Amiga Original 4:3** or **Widescreen 16:9** (hotkey `F2`)
   - Fullscreen toggle (`F11`) and optional Integer Scaling
-  - Frame pacing selector: **50 Hz (Original PAL)**, **60 Hz (NTSC / Smooth)**, or **120 Hz**
+  - Frame pacing selector: **50 Hz (Original PAL)**, **60 Hz (NTSC / Smooth)**, or **120 Hz (High Refresh)**
+  - **Smooth Motion (`F3`):** Optional sub-tick 50/60/120 FPS interpolation of camera scrolling, aircraft, ships, projectiles, soldiers, and smoke/explosion particles while keeping 100% authentic 1990 Amiga physics, hitboxes, and animation timing (turn OFF for original 12.5/15 FPS Amiga feel)
 - **GPU CRT Shaders (OpenGL 3.3 / GLSL):**
   - Built-in presets: **None (Sharp 1990 Pixels)**, **CRT-Easymode**, **CRT-Lottes**, and **CRT-Geom** with live sliders for scanlines, shadow mask, curvature, and phosphor bloom
   - **Custom `shaders/*.glsl` Drop-In Loader:** Drop any `#version 330 core` fragment shader into [`shaders/`](shaders/README.md) (including free shaders adapted from [`libretro/slang-shaders/crt`](https://github.com/libretro/slang-shaders/tree/master/crt)) and click **Reload** live; ships with two GPL-3.0 examples (`amiga_1084s_warm.glsl`, `night_vision_green.glsl`)
@@ -131,6 +132,7 @@ cmake --build build --config Release --target wof_extract m68k_recomp
 | Pause Game | `P` | `Start` / `Options` |
 | Recomp Menu | `F1` or `Tab` | `Back` / `Share` / `Guide` |
 | Toggle 4:3 ↔ 16:9 | `F2` | Recomp Menu |
+| Toggle Smooth Motion (50/60/120 FPS) | `F3` | Recomp Menu |
 | Toggle Fullscreen | `F11` | Recomp Menu |
 
 ---

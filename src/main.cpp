@@ -8,6 +8,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -297,12 +298,268 @@ bool is_near_enemy_island(wof::runtime::M68kCpu& cpu, int16_t plane_x, int16_t p
 }
 #endif
 
+// ---------------------------------------------------------------------------
+// Smooth Motion Sub-Tick Interpolation Engine (50 / 60 / 120 FPS)
+//
+// Original 1990 Amiga Wings of Fury runs physics at 1 tick per 4 VBlanks
+// (12.5 Hz PAL / 15 Hz NTSC) and takes ~4 VBlanks to blit each frame.
+// Because 0x00100228 clears & redraws the entire back buffer from 1-pixel
+// world coordinates (snapshotted in 0x00100F88), we can render true
+// interpolated sub-frames at full display rate (50, 60, or 120 FPS) while
+// preserving 100% authentic 1990 physics, hitboxes, and animation timing.
+// ---------------------------------------------------------------------------
+struct InterpSnapshot {
+    bool valid = false;
+    int16_t plane_x = 0;        // A4 - 24452
+    int16_t plane_y = 0;        // A4 - 24454
+    int16_t elev_y  = 0;        // A4 - 23632
+    int16_t plane_state = -1;   // plane_ptr + 12
+
+    // 15 + 1 projectiles (bombs, rockets, torpedoes, flak, parachutes)
+    int32_t  proj_x[16] = {};   // obj + 0 (16.16 fixed-point)
+    int32_t  proj_y[16] = {};   // obj + 4 (16.16 fixed-point)
+    uint16_t proj_act[16] = {}; // obj + 32
+
+    // 4 enemy aircraft (A4 - 24020, stride 52)
+    uint16_t enemy_act[4] = {}; // obj + 0
+    int16_t  enemy_x[4] = {};   // obj + 32
+    int16_t  enemy_y[4] = {};   // obj + 38
+
+    // 4 enemy ships/boats (A4 - 23812, stride 20)
+    int16_t  boat_x0[4] = {};   // obj + 0
+    int16_t  boat_x1[4] = {};   // obj + 2
+
+    // 5 island soldier groups (A4 - 24424, stride 64, up to 7 soldiers x 8B at +8)
+    uint16_t sol_act[5][7] = {};
+    int16_t  sol_x[5][7] = {};
+    int16_t  sol_y[5][7] = {};
+};
+
+InterpSnapshot capture_interp_snapshot(wof::runtime::M68kCpu& cpu) {
+    constexpr uint32_t kA4 = 0x00207ffeu;
+    InterpSnapshot s;
+    const uint32_t plane_ptr = cpu.read32(kA4 - 12818u);
+    if (plane_ptr < 0x00200000u || plane_ptr + 32u > 0x00210000u) {
+        return s;
+    }
+    s.valid       = true;
+    s.plane_y     = static_cast<int16_t>(cpu.read16(kA4 - 24454u));
+    s.plane_x     = static_cast<int16_t>(cpu.read16(kA4 - 24452u));
+    s.elev_y      = static_cast<int16_t>(cpu.read16(kA4 - 23632u));
+    s.plane_state = static_cast<int16_t>(cpu.read16(plane_ptr + 12u));
+
+    for (uint32_t i = 0; i < 16u; ++i) {
+        const uint32_t base = (i < 15u) ? (kA4 - 25424u + i * 42u) : (kA4 - 23146u);
+        s.proj_x[i]   = static_cast<int32_t>(cpu.read32(base + 0u));
+        s.proj_y[i]   = static_cast<int32_t>(cpu.read32(base + 4u));
+        s.proj_act[i] = cpu.read16(base + 32u);
+    }
+    for (uint32_t i = 0; i < 4u; ++i) {
+        const uint32_t base = kA4 - 24020u + i * 52u;
+        s.enemy_act[i] = cpu.read16(base + 0u);
+        s.enemy_x[i]   = static_cast<int16_t>(cpu.read16(base + 32u));
+        s.enemy_y[i]   = static_cast<int16_t>(cpu.read16(base + 38u));
+    }
+    for (uint32_t i = 0; i < 4u; ++i) {
+        const uint32_t base = kA4 - 23812u + i * 20u;
+        s.boat_x0[i] = static_cast<int16_t>(cpu.read16(base + 0u));
+        s.boat_x1[i] = static_cast<int16_t>(cpu.read16(base + 2u));
+    }
+    for (uint32_t g = 0; g < 5u; ++g) {
+        const uint32_t grp = kA4 - 24424u + g * 64u;
+        for (uint32_t k = 0; k < 7u; ++k) {
+            const uint32_t sol = grp + 8u + k * 8u;
+            s.sol_act[g][k] = cpu.read16(sol + 0u);
+            s.sol_x[g][k]   = static_cast<int16_t>(cpu.read16(sol + 2u));
+            s.sol_y[g][k]   = static_cast<int16_t>(cpu.read16(sol + 4u));
+        }
+    }
+    return s;
+}
+
+int16_t lerp_i16_guarded(int16_t a, int16_t b, float alpha, int max_delta) {
+    const int d = static_cast<int>(b) - static_cast<int>(a);
+    if (d == 0 || std::abs(d) > max_delta) return b;
+    return static_cast<int16_t>(std::lround(static_cast<double>(a) + static_cast<double>(d) * static_cast<double>(alpha)));
+}
+
+int32_t lerp_i32_guarded(int32_t a, int32_t b, float alpha, int64_t max_delta) {
+    const int64_t d = static_cast<int64_t>(b) - static_cast<int64_t>(a);
+    if (d == 0 || std::llabs(d) > max_delta) return b;
+    return static_cast<int32_t>(std::llround(static_cast<double>(a) + static_cast<double>(d) * static_cast<double>(alpha)));
+}
+
+// Render one sub-frame at fraction alpha in (0, 1) between prev and curr using
+// wings's authentic Blitter/Copper renderer (0x0010022C..0x00100342), then
+// restore all CPU/RAM/video state so zero physics or animation timers advance.
+bool render_interpolated_subframe(wof::runtime::M68kCpu& cpu,
+                                  wof::runtime::AmigaHal& hal,
+                                  const InterpSnapshot& prev,
+                                  const InterpSnapshot& curr,
+                                  float alpha) {
+    constexpr uint32_t kA4 = 0x00207ffeu;
+    if (!prev.valid || !curr.valid) return false;
+    if (cpu.pc != 0x0010aa44u && cpu.pc != 0x0010aa48u) return false;
+    if (cpu.a[7] < 4096u || cpu.a[7] + 64u > cpu.ram.size()) return false;
+    if (cpu.read32(cpu.a[7]) != 0x0010022cu) return false;
+    if (cpu.read8(kA4 - 24794u) != 0u) return false; // skip mission-init reset frame
+
+    // Guard against abrupt teleports (e.g. respawn/mission transition)
+    if (std::abs(static_cast<int>(curr.plane_x) - static_cast<int>(prev.plane_x)) > 160 ||
+        std::abs(static_cast<int>(curr.plane_y) - static_cast<int>(prev.plane_y)) > 120) {
+        return false;
+    }
+
+    // 1. Save CPU registers, HUNK_DATA (32 KB), HUNK_BSS (16 B), stack slice,
+    //    3 tiny heap particle buffers, 5 island structs, and video chip state.
+    const auto saved_d = cpu.d;
+    const auto saved_a = cpu.a;
+    const uint32_t saved_pc = cpu.pc;
+    const uint16_t saved_sr = cpu.sr;
+    const bool saved_halted = cpu.halted;
+    const bool saved_yield = cpu.yield_frame;
+    const uint64_t saved_instr = cpu.instr_count;
+
+    constexpr uint32_t kDataBase = 0x00200000u;
+    constexpr uint32_t kDataLen  = 0x00008000u;
+    constexpr uint32_t kBssBase  = 0x00220000u;
+    constexpr uint32_t kBssLen   = 0x00000010u;
+    static std::array<uint8_t, kDataLen> saved_data;
+    static std::array<uint8_t, kBssLen>  saved_bss;
+    std::memcpy(saved_data.data(), cpu.ram.data() + kDataBase, kDataLen);
+    std::memcpy(saved_bss.data(),  cpu.ram.data() + kBssBase,  kBssLen);
+
+    const uint32_t sp_base = cpu.a[7] - 2048u;
+    constexpr uint32_t kStackLen = 2048u + 64u;
+    static std::array<uint8_t, kStackLen> saved_stack;
+    std::memcpy(saved_stack.data(), cpu.ram.data() + sp_base, kStackLen);
+
+    const uint32_t p16590 = cpu.read32(kA4 - 16590u);
+    const uint32_t p16550 = cpu.read32(kA4 - 16550u);
+    const uint32_t p16536 = cpu.read32(kA4 - 16536u);
+    const bool ok_16590 = (p16590 >= 0x00010000u && p16590 + 80u  <= cpu.ram.size());
+    const bool ok_16550 = (p16550 >= 0x00010000u && p16550 + 800u <= cpu.ram.size());
+    const bool ok_16536 = (p16536 >= 0x00010000u && p16536 + 360u <= cpu.ram.size());
+    std::array<uint8_t, 80>  saved_16590{};
+    std::array<uint8_t, 800> saved_16550{};
+    std::array<uint8_t, 360> saved_16536{};
+    if (ok_16590) std::memcpy(saved_16590.data(), cpu.ram.data() + p16590, 80u);
+    if (ok_16550) std::memcpy(saved_16550.data(), cpu.ram.data() + p16550, 800u);
+    if (ok_16536) std::memcpy(saved_16536.data(), cpu.ram.data() + p16536, 360u);
+
+    uint32_t isl_ptrs[5] = {};
+    std::array<std::array<uint8_t, 32>, 5> saved_isls{};
+    for (uint32_t i = 0; i < 5u; ++i) {
+        const uint32_t p = cpu.read32(kA4 - 23204u + i * 4u);
+        if (p >= 0x00010000u && p + 32u <= cpu.ram.size()) {
+            isl_ptrs[i] = p;
+            std::memcpy(saved_isls[i].data(), cpu.ram.data() + p, 32u);
+        }
+    }
+
+    const uint32_t saved_cop1lc = hal.video.cop1lc;
+    const auto saved_vregs = hal.video.regs;
+    const bool saved_wait_tof = hal.wait_tof_hit;
+
+    // 2. Inject interpolated world coordinates for this sub-frame
+    cpu.write16(kA4 - 24452u, static_cast<uint16_t>(lerp_i16_guarded(prev.plane_x, curr.plane_x, alpha, 160)));
+    cpu.write16(kA4 - 24454u, static_cast<uint16_t>(lerp_i16_guarded(prev.plane_y, curr.plane_y, alpha, 120)));
+    cpu.write16(kA4 - 23632u, static_cast<uint16_t>(lerp_i16_guarded(prev.elev_y,  curr.elev_y,  alpha, 40)));
+
+    constexpr int64_t kMaxProjDeltaFx = static_cast<int64_t>(120) << 16;
+    for (uint32_t i = 0; i < 16u; ++i) {
+        if ((prev.proj_act[i] & 0xff00u) != 0 && (curr.proj_act[i] & 0xff00u) != 0) {
+            const uint32_t base = (i < 15u) ? (kA4 - 25424u + i * 42u) : (kA4 - 23146u);
+            cpu.write32(base + 0u, static_cast<uint32_t>(lerp_i32_guarded(prev.proj_x[i], curr.proj_x[i], alpha, kMaxProjDeltaFx)));
+            cpu.write32(base + 4u, static_cast<uint32_t>(lerp_i32_guarded(prev.proj_y[i], curr.proj_y[i], alpha, kMaxProjDeltaFx)));
+        }
+    }
+    for (uint32_t i = 0; i < 4u; ++i) {
+        if (prev.enemy_act[i] != 0 && curr.enemy_act[i] != 0) {
+            const uint32_t base = kA4 - 24020u + i * 52u;
+            cpu.write16(base + 32u, static_cast<uint16_t>(lerp_i16_guarded(prev.enemy_x[i], curr.enemy_x[i], alpha, 120)));
+            cpu.write16(base + 38u, static_cast<uint16_t>(lerp_i16_guarded(prev.enemy_y[i], curr.enemy_y[i], alpha, 120)));
+        }
+    }
+    for (uint32_t i = 0; i < 4u; ++i) {
+        if (prev.boat_x1[i] != 0 && curr.boat_x1[i] != 0) {
+            const uint32_t base = kA4 - 23812u + i * 20u;
+            cpu.write16(base + 0u, static_cast<uint16_t>(lerp_i16_guarded(prev.boat_x0[i], curr.boat_x0[i], alpha, 40)));
+            cpu.write16(base + 2u, static_cast<uint16_t>(lerp_i16_guarded(prev.boat_x1[i], curr.boat_x1[i], alpha, 40)));
+        }
+    }
+    for (uint32_t g = 0; g < 5u; ++g) {
+        const uint32_t grp = kA4 - 24424u + g * 64u;
+        for (uint32_t k = 0; k < 7u; ++k) {
+            if (prev.sol_act[g][k] != 0 && curr.sol_act[g][k] != 0) {
+                const uint32_t sol = grp + 8u + k * 8u;
+                cpu.write16(sol + 2u, static_cast<uint16_t>(lerp_i16_guarded(prev.sol_x[g][k], curr.sol_x[g][k], alpha, 32)));
+                cpu.write16(sol + 4u, static_cast<uint16_t>(lerp_i16_guarded(prev.sol_y[g][k], curr.sol_y[g][k], alpha, 32)));
+            }
+        }
+    }
+    // Interpolate 40 smoke/explosion particles back from next-tick position along their velocity vector
+    if (ok_16550) {
+        const double back = 1.0 - static_cast<double>(alpha);
+        for (uint32_t i = 0; i < 40u; ++i) {
+            const uint32_t p = p16550 + i * 20u;
+            if (cpu.read16(p + 16u) == 0u) continue;
+            const int32_t px = static_cast<int32_t>(cpu.read32(p + 0u));
+            const int32_t py = static_cast<int32_t>(cpu.read32(p + 4u));
+            const int32_t vx = static_cast<int32_t>(cpu.read32(p + 8u));
+            const int32_t vy = static_cast<int32_t>(cpu.read32(p + 12u));
+            if (std::llabs(static_cast<int64_t>(vx)) < (int64_t{64} << 16) &&
+                std::llabs(static_cast<int64_t>(vy)) < (int64_t{64} << 16)) {
+                cpu.write32(p + 0u, static_cast<uint32_t>(px - static_cast<int32_t>(std::llround(static_cast<double>(vx) * back))));
+                cpu.write32(p + 4u, static_cast<uint32_t>(py - static_cast<int32_t>(std::llround(static_cast<double>(vy) * back))));
+            }
+        }
+    }
+
+    // 3. Execute ONLY the render body (0x0010022C .. 0x00100342 RTS) using sentinel return 0u
+    cpu.pc = cpu.pop32(); // 0x0010022Cu
+    cpu.a[0] = 0x00dff000u;
+    cpu.write32(cpu.a[7], 0u); // sentinel so 0x00100342 RTS stops immediately!
+    cpu.halted = false;
+    cpu.yield_frame = false;
+    run_all_modules(cpu, 400000);
+
+    const bool rendered_ok = (cpu.pc == 0u);
+    if (rendered_ok) {
+        hal.video.render_frame(cpu);
+    }
+
+    // 4. Restore EVERY byte of saved game, stack, heap, and chip state
+    std::memcpy(cpu.ram.data() + kDataBase, saved_data.data(), kDataLen);
+    std::memcpy(cpu.ram.data() + kBssBase,  saved_bss.data(),  kBssLen);
+    std::memcpy(cpu.ram.data() + sp_base,   saved_stack.data(), kStackLen);
+    if (ok_16590) std::memcpy(cpu.ram.data() + p16590, saved_16590.data(), 80u);
+    if (ok_16550) std::memcpy(cpu.ram.data() + p16550, saved_16550.data(), 800u);
+    if (ok_16536) std::memcpy(cpu.ram.data() + p16536, saved_16536.data(), 360u);
+    for (uint32_t i = 0; i < 5u; ++i) {
+        if (isl_ptrs[i] != 0u) std::memcpy(cpu.ram.data() + isl_ptrs[i], saved_isls[i].data(), 32u);
+    }
+    hal.video.cop1lc = saved_cop1lc;
+    hal.video.regs = saved_vregs;
+    hal.wait_tof_hit = saved_wait_tof;
+
+    cpu.d = saved_d;
+    cpu.a = saved_a;
+    cpu.pc = saved_pc;
+    cpu.sr = saved_sr;
+    cpu.halted = saved_halted;
+    cpu.yield_frame = saved_yield;
+    cpu.instr_count = saved_instr;
+    return rendered_ok;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     std::filesystem::path asset_dir = "extracted/Wings_of_Fury";
     std::filesystem::path override_dir = "overrides";
     std::filesystem::path dump_frame_path;
+    std::filesystem::path test_smooth_dir;
     uint64_t max_steps = 0; // 0 = run interactively in SDL3 window
     int sim_frames = 0;
     bool trace = false;
@@ -317,6 +574,7 @@ int main(int argc, char** argv) {
         else if (arg == "--steps" && i + 1 < argc) { max_steps = std::stoull(argv[++i]); headless = true; }
         else if (arg == "--sim-frames" && i + 1 < argc) { sim_frames = std::stoi(argv[++i]); headless = true; }
         else if (arg == "--dump-frame" && i + 1 < argc) { dump_frame_path = argv[++i]; headless = true; }
+        else if (arg == "--test-smooth" && i + 1 < argc) { test_smooth_dir = argv[++i]; headless = true; }
         else if (arg == "--trace") trace = true;
         else if (arg == "--headless") headless = true;
     }
@@ -425,15 +683,23 @@ int main(int argc, char** argv) {
         int16_t prev_elev_state = -1;
         int boot_frame_idx = 0;
         int gameplay_render_vbl = 0;
+        int sub_slot = 0;
+        int interp_vbl_step = 0;
+        InterpSnapshot prev_snap;
+        InterpSnapshot curr_snap;
         float pace_scale = 1.0f;
         std::vector<int16_t> audio_buf(wof::runtime::AmigaAudio::kSampleRate / 50 * 2, 0);
 
         while (!cpu.halted) {
             const auto inp = shell.poll_input();
             if (inp.quit) break;
-            ++boot_frame_idx;
 
             const auto& cfg = shell.settings();
+            const int target_fps = (cfg.target_fps >= 100) ? 120 : ((cfg.target_fps >= 55) ? 60 : 50);
+            const int base_vbl_hz = (target_fps == 50) ? 50 : 60;
+            const int sub_per_vbl = (target_fps == 120) ? 2 : 1;
+            if (sub_slot >= sub_per_vbl) sub_slot = 0;
+
             hal.audio.master_volume = cfg.master_volume;
             hal.audio.muted = cfg.audio_muted;
             if (hal.enable_overrides != cfg.custom_image_overrides || shell.consume_override_rescan_request()) {
@@ -441,15 +707,6 @@ int main(int argc, char** argv) {
                 hal.clear_override_cache();
             }
 
-            bool fly_up = inp.up, fly_down = inp.down, fly_left = inp.left, fly_right = inp.right;
-
-            // Optional Skip Intro on Launch: brief fire pulse during intro screens only
-            bool skip_intro_fire = false;
-            if (cfg.skip_intro && boot_frame_idx >= 15 && boot_frame_idx <= 45) {
-                skip_intro_fire = ((boot_frame_idx % 6) < 2);
-            }
-
-            // Read live Hellcat telemetry from wings's HUNK_DATA (A4 = 0x00207FFE)
             constexpr uint32_t kA4 = 0x00207ffeu;
             const uint32_t plane_ptr = cpu.read32(kA4 - 12818u);
             const bool plane_valid = (plane_ptr >= 0x00200000u && plane_ptr + 32u <= 0x00210000u);
@@ -466,205 +723,43 @@ int main(int argc, char** argv) {
             const bool    game_inv_y    = (cpu.read8(kA4 - 23304u) != 0);
             const bool    deck_valid    = (carrier_stern > carrier_bow + 200);
 
-            // Auto-engage takeoff after loadout selection when elevator finishes rising onto deck,
-            // OR when manually triggered via T / Gamepad Y while parked on the carrier deck.
-            if (prev_elev_state == 2 && elev_state == 0) {
-                elevator_arrived_grace = 30;
-            }
-            const bool elevator_just_arrived =
-                plane_valid && deck_valid && plane_state == 1 && plane_speed == 0 &&
-                (elevator_arrived_grace > 0 ||
-                 (prev_plane_state != 1 && prev_plane_state != 0 && prev_plane_state != -1 && elev_state == 0));
-            if (elevator_arrived_grace > 0) --elevator_arrived_grace;
-
-            if (cfg.assist_auto_takeoff && plane_valid && deck_valid &&
-                (elevator_just_arrived || (inp.trigger_auto_takeoff && plane_state == 1))) {
-                takeoff_stage = AutoTakeoffStage::TaxiAft;
-                takeoff_target_dir = detect_mission_direction(cpu, carrier_bow, carrier_stern);
-                takeoff_stage_frames = 0;
-                handover_banner_frames = 0;
-                elevator_arrived_grace = 0;
-            }
-            prev_plane_state = plane_state;
-            prev_elev_state = elev_state;
-
-            // Closed-loop Carrier Auto-Takeoff & Turn Toward Mission
-            if (takeoff_stage != AutoTakeoffStage::Off) {
-                const bool user_override = inp.up || inp.down || inp.left || inp.right;
-                const bool plane_lost = !plane_valid || (plane_state != 0 && plane_state != 1);
-                if (user_override || plane_lost || !cfg.assist_auto_takeoff) {
-                    takeoff_stage = AutoTakeoffStage::Off;
-                    shell.set_hud_banner("");
-                } else {
-                    ++takeoff_stage_frames;
-                    bool ap_up = false, ap_down = false, ap_left = false, ap_right = false;
-
-                    switch (takeoff_stage) {
-                        case AutoTakeoffStage::TaxiAft:
-                            if (plane_state == 0) {
-                                takeoff_stage = AutoTakeoffStage::Climb;
-                                takeoff_stage_frames = 0;
-                            } else if (plane_x >= carrier_stern - 110 || takeoff_stage_frames > 180) {
-                                takeoff_stage = AutoTakeoffStage::TurnAndRun;
-                                takeoff_stage_frames = 0;
-                            } else {
-                                if (plane_facing < 0) {
-                                    ap_right = true; // Brake & spin around toward stern
-                                } else if (plane_speed < 260) {
-                                    ap_right = true; // Gentle taxi toward stern (never rolls off stern)
-                                }
-                                shell.set_hud_banner("AUTO-TAKEOFF [1/4]: TAXIING TO STERN... (Move stick/arrows to cancel)");
-                            }
-                            break;
-
-                        case AutoTakeoffStage::TurnAndRun:
-                            if (plane_state == 0) {
-                                takeoff_stage = AutoTakeoffStage::Climb;
-                                takeoff_stage_frames = 0;
-                                ap_left = true;
-                                ap_up = true;
-                            } else {
-                                ap_left = true; // Spin to face bow (-1) & full throttle
-                                // Keep UP released while passing arresting wires so tail lifts cleanly (-21858=1),
-                                // then pull UP right at the bow edge to climb smoothly without stalling!
-                                if (plane_facing < 0 && plane_x <= carrier_bow + 48) {
-                                    ap_up = true;
-                                }
-                                shell.set_hud_banner("AUTO-TAKEOFF [2/4]: FULL THROTTLE LAUNCH! (Move stick/arrows to cancel)");
-                            }
-                            break;
-
-                        case AutoTakeoffStage::Climb: {
-                            const int target_y = (plane_facing == takeoff_target_dir) ? 95 : 135;
-                            ap_left  = (plane_facing < 0);
-                            ap_right = (plane_facing > 0);
-                            if (plane_pitch < 950) ap_up = true;
-                            if (plane_y >= target_y && plane_speed >= 1050) {
-                                takeoff_stage = (plane_facing != takeoff_target_dir)
-                                    ? AutoTakeoffStage::TurnToMission
-                                    : AutoTakeoffStage::LevelOut;
-                                takeoff_stage_frames = 0;
-                            }
-                            shell.set_hud_banner(takeoff_target_dir == plane_facing
-                                ? "AUTO-TAKEOFF [3/4]: CLIMBING TO CRUISE ALTITUDE..."
-                                : "AUTO-TAKEOFF [3/4]: CLIMBING TO SAFE TURN HEIGHT...");
-                            break;
-                        }
-
-                        case AutoTakeoffStage::TurnToMission:
-                            if (plane_facing == takeoff_target_dir && turn_phase == 0) {
-                                takeoff_stage = AutoTakeoffStage::LevelOut;
-                                takeoff_stage_frames = 0;
-                            } else {
-                                ap_left  = (takeoff_target_dir < 0);
-                                ap_right = (takeoff_target_dir > 0);
-                                if (plane_pitch < 180 || plane_y < 115) ap_up = true;
-                                shell.set_hud_banner("AUTO-TAKEOFF [4/4]: TURNING TOWARD MISSION...");
-                            }
-                            break;
-
-                        case AutoTakeoffStage::LevelOut:
-                            ap_left  = (takeoff_target_dir < 0);
-                            ap_right = (takeoff_target_dir > 0);
-                            if (plane_y < 85 || plane_pitch < -140)      ap_up = true;
-                            else if (plane_pitch > 320 && plane_y > 105) ap_down = true;
-                            if ((std::abs(plane_pitch) <= 220 && plane_speed >= 1050 && plane_y >= 80) ||
-                                takeoff_stage_frames >= 60) {
-                                takeoff_stage = AutoTakeoffStage::Off;
-                                handover_banner_frames = 120;
-                            }
-                            shell.set_hud_banner("AUTO-TAKEOFF: LEVELING OUT...");
-                            break;
-
-                        case AutoTakeoffStage::Off:
-                            break;
-                    }
-
-                    if (game_inv_y) std::swap(ap_up, ap_down);
-                    fly_up = ap_up; fly_down = ap_down; fly_left = ap_left; fly_right = ap_right;
-                }
-            } else if (handover_banner_frames > 0) {
-                --handover_banner_frames;
-                shell.set_hud_banner("AIRBORNE ON MISSION HEADING - YOU HAVE CONTROL!");
-            } else {
-                shell.set_hud_banner("");
-            }
-
-            // Intuitive Up/Down Flight (QoL):
-            // In original 1990 Amiga Wings of Fury, pressing UP alone triggers a carrier landing
-            // flare/descent (smoothed_pitch = -800) rather than climbing (which requires UP+Forward),
-            // and releasing DOWN leaves negative dive pitch locked until you pull UP+Forward.
+            bool fly_up = inp.up, fly_down = inp.down, fly_left = inp.left, fly_right = inp.right;
             const bool eff_up   = game_inv_y ? fly_down : fly_up;
             const bool eff_down = game_inv_y ? fly_up   : fly_down;
             const bool intuitive_flight_active =
                 cfg.assist_intuitive_pitch && takeoff_stage == AutoTakeoffStage::Off &&
                 plane_valid && deck_valid && plane_state == 0;
-            if (intuitive_flight_active && eff_up && !fly_left && !fly_right && turn_phase == 0) {
-                // Keep authentic carrier landing flare when low & level right behind the carrier deck
-                const bool in_carrier_flare_zone =
-                    (plane_facing < 0) && (plane_pitch >= 0) && (plane_y < 95) &&
-                    (plane_x >= carrier_bow - 60) && (plane_x <= carrier_stern + 240);
-                if (!in_carrier_flare_zone) {
-                    if (plane_facing < 0) fly_left = true;
-                    else                  fly_right = true;
-                }
-            }
-
-            // Auto-Slowdown Near Enemy Islands (QoL):
-            // Smoothly trims speed down to safe non-stalling cruise (1015) and eases approach pace
-            // while keeping 100% control over turning, climbing, diving, guns, and ordnance.
             const bool island_slowdown_active =
                 cfg.assist_island_slowdown && takeoff_stage == AutoTakeoffStage::Off &&
                 plane_valid && deck_valid && plane_state == 0 &&
                 is_near_enemy_island(cpu, plane_x, plane_facing);
 
-            if (island_slowdown_active && handover_banner_frames == 0) {
-                shell.set_hud_banner("ISLAND APPROACH: SLOWDOWN ACTIVE (Turn & Fire freely)");
-            }
-
-            // Modern Assisted mode: dedicated Ordnance button generates crisp rapid-tap pulse
-            bool effective_fire = inp.fire || skip_intro_fire;
-            if (cfg.controls == wof::platform::ControlMode::ModernAssisted) {
-                if (inp.ordnance && ordnance_pulse == 0) {
-                    ordnance_pulse = 6; // tap-release-tap pattern for instant bomb/rocket/torpedo
+            auto apply_post_physics_assists = [&]() {
+                if (intuitive_flight_active && !eff_down && !eff_up) {
+                    const int16_t cur_speed = static_cast<int16_t>(cpu.read16(kA4 - 23530u));
+                    const int16_t cur_pitch = static_cast<int16_t>(cpu.read16(kA4 - 23548u));
+                    if (cur_speed >= 1000 && cur_pitch < 0) {
+                        int16_t rate = static_cast<int16_t>(cpu.read16(kA4 - 20712u));
+                        if (rate <= 0 || rate > 800) rate = 200;
+                        const int16_t next_pitch = static_cast<int16_t>(std::min<int>(0, static_cast<int>(cur_pitch) + rate));
+                        cpu.write16(kA4 - 23548u, static_cast<uint16_t>(next_pitch));
+                        cpu.write16(kA4 - 21844u, 0u);
+                    }
                 }
-                if (ordnance_pulse > 0) {
-                    effective_fire = (ordnance_pulse == 6 || ordnance_pulse == 5 || ordnance_pulse == 2 || ordnance_pulse == 1);
-                    --ordnance_pulse;
+                if (island_slowdown_active) {
+                    const int16_t cur_speed = static_cast<int16_t>(cpu.read16(kA4 - 23530u));
+                    if (cur_speed > 1015) {
+                        const int16_t next_speed = static_cast<int16_t>(std::max<int>(1015, static_cast<int>(cur_speed) - 36));
+                        cpu.write16(kA4 - 23530u, static_cast<uint16_t>(next_speed));
+                    }
+                    const int16_t cur_accel = static_cast<int16_t>(cpu.read16(kA4 - 12820u));
+                    if (cur_accel > 4) {
+                        cpu.write16(kA4 - 12820u, static_cast<uint16_t>(4));
+                    }
                 }
-            }
+            };
 
-            hal.joy1dat = wof::platform::SdlShell::encode_amiga_joydat(fly_up, fly_down, fly_left, fly_right);
-            uint8_t pra = 0xffu;
-            if (effective_fire) pra &= static_cast<uint8_t>(~0x80u); // Port 2 fire (bit 7 active-low)
-            if (inp.mouse_left) pra &= static_cast<uint8_t>(~0x40u); // Port 1 fire (bit 6 active-low)
-            hal.ciaa_pra = pra;
-
-            // Feed keyboard, mouse, and gamepad menu events into Amiga input.device handler
-            dispatch_input_events(cpu, hal, inp.events);
-
-            hal.wait_tof_hit = false;
-            cpu.yield_frame = false;
-            bool ran_game_cpu = false;
-
-            // On a real 7 MHz Amiga 500, wings's gameplay renderer (0x00100228) takes ~4 VBlanks
-            // per frame, matching the 4-VBlank physics/joystick tick rate (0x00101780). Because
-            // our native C++ CPU finishes 0x00100228 instantly, letting it wake every single VBlank
-            // runs render-loop animations (carrier crewman, flag, radar, soldiers, smoke) 4x too fast.
-            // Gate ONLY the gameplay render wait (return addr 0x0010022C) to 1 render per 4 VBlanks
-            // while keeping intro scroll, menus, VBlank ticker, and Paula audio at full 50/60 Hz.
-            const bool waiting_gameplay_render =
-                (cpu.pc == 0x0010aa44u || cpu.pc == 0x0010aa48u) &&
-                (cpu.read32(cpu.a[7]) == 0x0010022cu);
-
-            if (hal.delay_ticks > 0) {
-                --hal.delay_ticks;
-                gameplay_render_vbl = 0;
-            } else if (waiting_gameplay_render && ++gameplay_render_vbl < 4) {
-                // Keep 0x00100228 parked until the 4th VBlank (1:1 lockstep with 0x00101386 physics)
-            } else {
-                if (waiting_gameplay_render) gameplay_render_vbl = 0;
-                ran_game_cpu = true;
+            auto run_until_wait = [&]() {
                 constexpr uint64_t kMaxFrameSteps = 2000000;
                 constexpr uint64_t kStepChunk = 4096;
                 uint64_t ran = 0;
@@ -676,63 +771,396 @@ int main(int argc, char** argv) {
                         break;
                     }
                 }
-            }
-            cpu.yield_frame = false;
-            if (cpu.halted) break;
+                cpu.yield_frame = false;
+            };
 
-            // Intuitive Up/Down Flight post-step: when DOWN is released (and plane isn't stalling),
-            // smoothly auto-level negative dive pitch back to 0 deg — matching how wings already
-            // auto-levels positive climb pitch back to 0 deg when UP is released.
-            if (ran_game_cpu && intuitive_flight_active && !eff_down && !eff_up) {
-                const int16_t cur_speed = static_cast<int16_t>(cpu.read16(kA4 - 23530u));
-                const int16_t cur_pitch = static_cast<int16_t>(cpu.read16(kA4 - 23548u));
-                if (cur_speed >= 1000 && cur_pitch < 0) {
-                    int16_t rate = static_cast<int16_t>(cpu.read16(kA4 - 20712u));
-                    if (rate <= 0 || rate > 800) rate = 200;
-                    const int16_t next_pitch = static_cast<int16_t>(std::min<int>(0, static_cast<int>(cur_pitch) + rate));
-                    cpu.write16(kA4 - 23548u, static_cast<uint16_t>(next_pitch));
-                    cpu.write16(kA4 - 21844u, 0u); // ensure landing flare flag is clear
+            bool real_frame_rendered = false;
+
+            if (sub_slot == 0) {
+                ++boot_frame_idx;
+
+                // Optional Skip Intro on Launch: brief fire pulse during intro screens only
+                bool skip_intro_fire = false;
+                if (cfg.skip_intro && boot_frame_idx >= 15 && boot_frame_idx <= 45) {
+                    skip_intro_fire = ((boot_frame_idx % 6) < 2);
                 }
+
+                // Auto-engage takeoff after loadout selection when elevator finishes rising onto deck,
+                // OR when manually triggered via T / Gamepad Y while parked on the carrier deck.
+                if (prev_elev_state == 2 && elev_state == 0) {
+                    elevator_arrived_grace = 30;
+                }
+                const bool elevator_just_arrived =
+                    plane_valid && deck_valid && plane_state == 1 && plane_speed == 0 &&
+                    (elevator_arrived_grace > 0 ||
+                     (prev_plane_state != 1 && prev_plane_state != 0 && prev_plane_state != -1 && elev_state == 0));
+                if (elevator_arrived_grace > 0) --elevator_arrived_grace;
+
+                if (cfg.assist_auto_takeoff && plane_valid && deck_valid &&
+                    (elevator_just_arrived || (inp.trigger_auto_takeoff && plane_state == 1))) {
+                    takeoff_stage = AutoTakeoffStage::TaxiAft;
+                    takeoff_target_dir = detect_mission_direction(cpu, carrier_bow, carrier_stern);
+                    takeoff_stage_frames = 0;
+                    handover_banner_frames = 0;
+                    elevator_arrived_grace = 0;
+                }
+                prev_plane_state = plane_state;
+                prev_elev_state = elev_state;
+
+                // Closed-loop Carrier Auto-Takeoff & Turn Toward Mission
+                if (takeoff_stage != AutoTakeoffStage::Off) {
+                    const bool user_override = inp.up || inp.down || inp.left || inp.right;
+                    const bool plane_lost = !plane_valid || (plane_state != 0 && plane_state != 1);
+                    if (user_override || plane_lost || !cfg.assist_auto_takeoff) {
+                        takeoff_stage = AutoTakeoffStage::Off;
+                        shell.set_hud_banner("");
+                    } else {
+                        ++takeoff_stage_frames;
+                        bool ap_up = false, ap_down = false, ap_left = false, ap_right = false;
+
+                        switch (takeoff_stage) {
+                            case AutoTakeoffStage::TaxiAft:
+                                if (plane_state == 0) {
+                                    takeoff_stage = AutoTakeoffStage::Climb;
+                                    takeoff_stage_frames = 0;
+                                } else if (plane_x >= carrier_stern - 110 || takeoff_stage_frames > 180) {
+                                    takeoff_stage = AutoTakeoffStage::TurnAndRun;
+                                    takeoff_stage_frames = 0;
+                                } else {
+                                    if (plane_facing < 0) {
+                                        ap_right = true;
+                                    } else if (plane_speed < 260) {
+                                        ap_right = true;
+                                    }
+                                    shell.set_hud_banner("AUTO-TAKEOFF [1/4]: TAXIING TO STERN... (Move stick/arrows to cancel)");
+                                }
+                                break;
+
+                            case AutoTakeoffStage::TurnAndRun:
+                                if (plane_state == 0) {
+                                    takeoff_stage = AutoTakeoffStage::Climb;
+                                    takeoff_stage_frames = 0;
+                                    ap_left = true;
+                                    ap_up = true;
+                                } else {
+                                    ap_left = true;
+                                    if (plane_facing < 0 && plane_x <= carrier_bow + 48) {
+                                        ap_up = true;
+                                    }
+                                    shell.set_hud_banner("AUTO-TAKEOFF [2/4]: FULL THROTTLE LAUNCH! (Move stick/arrows to cancel)");
+                                }
+                                break;
+
+                            case AutoTakeoffStage::Climb: {
+                                const int target_y = (plane_facing == takeoff_target_dir) ? 95 : 135;
+                                ap_left  = (plane_facing < 0);
+                                ap_right = (plane_facing > 0);
+                                if (plane_pitch < 950) ap_up = true;
+                                if (plane_y >= target_y && plane_speed >= 1050) {
+                                    takeoff_stage = (plane_facing != takeoff_target_dir)
+                                        ? AutoTakeoffStage::TurnToMission
+                                        : AutoTakeoffStage::LevelOut;
+                                    takeoff_stage_frames = 0;
+                                }
+                                shell.set_hud_banner(takeoff_target_dir == plane_facing
+                                    ? "AUTO-TAKEOFF [3/4]: CLIMBING TO CRUISE ALTITUDE..."
+                                    : "AUTO-TAKEOFF [3/4]: CLIMBING TO SAFE TURN HEIGHT...");
+                                break;
+                            }
+
+                            case AutoTakeoffStage::TurnToMission:
+                                if (plane_facing == takeoff_target_dir && turn_phase == 0) {
+                                    takeoff_stage = AutoTakeoffStage::LevelOut;
+                                    takeoff_stage_frames = 0;
+                                } else {
+                                    ap_left  = (takeoff_target_dir < 0);
+                                    ap_right = (takeoff_target_dir > 0);
+                                    if (plane_pitch < 180 || plane_y < 115) ap_up = true;
+                                    shell.set_hud_banner("AUTO-TAKEOFF [4/4]: TURNING TOWARD MISSION...");
+                                }
+                                break;
+
+                            case AutoTakeoffStage::LevelOut:
+                                ap_left  = (takeoff_target_dir < 0);
+                                ap_right = (takeoff_target_dir > 0);
+                                if (plane_y < 85 || plane_pitch < -140)      ap_up = true;
+                                else if (plane_pitch > 320 && plane_y > 105) ap_down = true;
+                                if ((std::abs(plane_pitch) <= 220 && plane_speed >= 1050 && plane_y >= 80) ||
+                                    takeoff_stage_frames >= 60) {
+                                    takeoff_stage = AutoTakeoffStage::Off;
+                                    handover_banner_frames = 120;
+                                }
+                                shell.set_hud_banner("AUTO-TAKEOFF: LEVELING OUT...");
+                                break;
+
+                            case AutoTakeoffStage::Off:
+                                break;
+                        }
+
+                        if (game_inv_y) std::swap(ap_up, ap_down);
+                        fly_up = ap_up; fly_down = ap_down; fly_left = ap_left; fly_right = ap_right;
+                    }
+                } else if (handover_banner_frames > 0) {
+                    --handover_banner_frames;
+                    shell.set_hud_banner("AIRBORNE ON MISSION HEADING - YOU HAVE CONTROL!");
+                } else if (island_slowdown_active) {
+                    shell.set_hud_banner("ISLAND APPROACH: SLOWDOWN ACTIVE (Turn & Fire freely)");
+                } else {
+                    shell.set_hud_banner("");
+                }
+
+                // Intuitive Up/Down Flight (QoL)
+                if (intuitive_flight_active && eff_up && !fly_left && !fly_right && turn_phase == 0) {
+                    const bool in_carrier_flare_zone =
+                        (plane_facing < 0) && (plane_pitch >= 0) && (plane_y < 95) &&
+                        (plane_x >= carrier_bow - 60) && (plane_x <= carrier_stern + 240);
+                    if (!in_carrier_flare_zone) {
+                        if (plane_facing < 0) fly_left = true;
+                        else                  fly_right = true;
+                    }
+                }
+
+                // Modern Assisted mode: dedicated Ordnance button generates crisp rapid-tap pulse
+                bool effective_fire = inp.fire || skip_intro_fire;
+                if (cfg.controls == wof::platform::ControlMode::ModernAssisted) {
+                    if (inp.ordnance && ordnance_pulse == 0) {
+                        ordnance_pulse = 6;
+                    }
+                    if (ordnance_pulse > 0) {
+                        effective_fire = (ordnance_pulse == 6 || ordnance_pulse == 5 || ordnance_pulse == 2 || ordnance_pulse == 1);
+                        --ordnance_pulse;
+                    }
+                }
+
+                hal.joy1dat = wof::platform::SdlShell::encode_amiga_joydat(fly_up, fly_down, fly_left, fly_right);
+                uint8_t pra = 0xffu;
+                if (effective_fire) pra &= static_cast<uint8_t>(~0x80u);
+                if (inp.mouse_left) pra &= static_cast<uint8_t>(~0x40u);
+                hal.ciaa_pra = pra;
+
+                dispatch_input_events(cpu, hal, inp.events);
+
+                hal.wait_tof_hit = false;
+                cpu.yield_frame = false;
+
+                // Phase-lock gameplay rendering (0x00100228, return addr 0x0010022C) to wings's
+                // native 4-VBlank physics clock (pending_ticks at A4-15530).
+                // On release, wings executes BOTH 0x0010022C..0x00100342 (rendering S[T]) AND
+                // 0x001014D8 (advancing physics S[T] -> S[T+1]) before parking back at 0x0010aa44.
+                // That gives us exact (prev_snap = S[T], curr_snap = S[T+1]) endpoints immediately
+                // for true 50/60/120 FPS sub-tick interpolation with zero extra latency!
+                const bool waiting_gameplay_render =
+                    (cpu.pc == 0x0010aa44u || cpu.pc == 0x0010aa48u) &&
+                    (cpu.read32(cpu.a[7]) == 0x0010022cu);
+                const int16_t pending_ticks = static_cast<int16_t>(cpu.read16(kA4 - 15530u));
+
+                if (hal.delay_ticks > 0) {
+                    --hal.delay_ticks;
+                    gameplay_render_vbl = 0;
+                    prev_snap.valid = false;
+                    curr_snap.valid = false;
+                } else if (waiting_gameplay_render && pending_ticks == 0 && ++gameplay_render_vbl < 4) {
+                    // Parked at 0x0010aa44 between physics ticks; advance interpolation phase (1, 2, 3)
+                    if (interp_vbl_step < 3) ++interp_vbl_step;
+                } else {
+                    const InterpSnapshot before_step = waiting_gameplay_render
+                        ? capture_interp_snapshot(cpu) : InterpSnapshot{};
+                    if (waiting_gameplay_render) gameplay_render_vbl = 0;
+
+                    run_until_wait();
+                    if (cpu.halted) break;
+
+                    const bool now_waiting_render =
+                        (cpu.pc == 0x0010aa44u || cpu.pc == 0x0010aa48u) &&
+                        (cpu.read32(cpu.a[7]) == 0x0010022cu);
+
+                    if (waiting_gameplay_render && now_waiting_render) {
+                        // Just rendered S[T] and stepped physics S[T] -> S[T+1]
+                        apply_post_physics_assists();
+                        prev_snap = before_step;
+                        curr_snap = capture_interp_snapshot(cpu);
+                        interp_vbl_step = 0;
+                        real_frame_rendered = true;
+                    } else if (now_waiting_render) {
+                        // Entered gameplay loop for the first time
+                        apply_post_physics_assists();
+                        prev_snap = capture_interp_snapshot(cpu);
+                        curr_snap = prev_snap;
+                        interp_vbl_step = 0;
+                        real_frame_rendered = true;
+                    } else {
+                        // Intro / menus / non-gameplay screen
+                        prev_snap.valid = false;
+                        curr_snap.valid = false;
+                    }
+                }
+
+                fire_vblank(cpu, hal);
+                fire_audio_interrupts(cpu, hal);
+
+                // Smoothly ease tactical approach pace near enemy islands (keeps Paula audio pitch normal)
+                const float target_pace = island_slowdown_active ? std::clamp(cfg.island_slowdown_pace, 0.50f, 1.0f) : 1.0f;
+                pace_scale += (target_pace - pace_scale) * 0.12f;
+                const int effective_vbl_hz = std::max(25, static_cast<int>(std::round(static_cast<float>(base_vbl_hz) * pace_scale)));
+
+                // Mix one VBlank of Paula 4-channel stereo audio and service audio completion interrupts
+                const int audio_frames = wof::runtime::AmigaAudio::kSampleRate / effective_vbl_hz;
+                audio_buf.resize(static_cast<std::size_t>(audio_frames) * 2u);
+                hal.audio.mix_stereo(cpu, audio_buf.data(), audio_frames);
+                fire_audio_interrupts(cpu, hal);
+                shell.push_audio_stereo(audio_buf.data(), audio_frames);
+            } else {
+                // 120 Hz mid-VBlank slot (sub_slot == 1): forward menu/key events only;
+                // prev_snap (S[T]) and curr_snap (S[T+1]) are already ready for sub-frame rendering!
+                dispatch_input_events(cpu, hal, inp.events);
             }
 
-            // Smoothly trim excess airspeed above non-stalling cruise (1015) while near an enemy island
-            if (ran_game_cpu && island_slowdown_active) {
-                const int16_t cur_speed = static_cast<int16_t>(cpu.read16(kA4 - 23530u));
-                if (cur_speed > 1015) {
-                    const int16_t next_speed = static_cast<int16_t>(std::max<int>(1015, static_cast<int>(cur_speed) - 36));
-                    cpu.write16(kA4 - 23530u, static_cast<uint16_t>(next_speed));
-                }
-                const int16_t cur_accel = static_cast<int16_t>(cpu.read16(kA4 - 12820u));
-                if (cur_accel > 4) {
-                    cpu.write16(kA4 - 12820u, static_cast<uint16_t>(4));
-                }
+            // Render either the authentic real frame or an interpolated sub-frame (50/60/120 FPS)
+            const int total_subs = 4 * sub_per_vbl;
+            const int cur_sub = interp_vbl_step * sub_per_vbl + sub_slot;
+            bool did_subframe = false;
+            if (cfg.smooth_motion && !real_frame_rendered && prev_snap.valid && curr_snap.valid &&
+                cur_sub > 0 && cur_sub < total_subs) {
+                const float alpha = static_cast<float>(cur_sub) / static_cast<float>(total_subs);
+                did_subframe = render_interpolated_subframe(cpu, hal, prev_snap, curr_snap, alpha);
+            }
+            if (!did_subframe) {
+                hal.video.render_frame(cpu);
             }
 
-            fire_vblank(cpu, hal);
-            fire_audio_interrupts(cpu, hal); // Service DMA-start INTREQ raised during VBlank SFX start
-
-            // Smoothly ease tactical approach pace near enemy islands (keeps Paula audio pitch normal)
-            const int base_fps = std::max(cfg.target_fps, 50);
-            const float target_pace = island_slowdown_active ? std::clamp(cfg.island_slowdown_pace, 0.50f, 1.0f) : 1.0f;
-            pace_scale += (target_pace - pace_scale) * 0.12f;
-            const int effective_fps = std::max(25, static_cast<int>(std::round(static_cast<float>(base_fps) * pace_scale)));
-
-            // Mix one frame of Paula 4-channel stereo audio and service audio completion interrupts
-            const int audio_frames = wof::runtime::AmigaAudio::kSampleRate / effective_fps;
-            audio_buf.resize(static_cast<std::size_t>(audio_frames) * 2u);
-            hal.audio.mix_stereo(cpu, audio_buf.data(), audio_frames);
-            fire_audio_interrupts(cpu, hal);
-            shell.push_audio_stereo(audio_buf.data(), audio_frames);
-
-            hal.video.render_frame(cpu);
             shell.present_rgba32(hal.video.framebuffer,
                                  wof::runtime::AmigaVideo::kWidth,
                                  wof::runtime::AmigaVideo::kHeight);
-            shell.pace_frame(effective_fps);
+
+            const int effective_present_fps = std::max(25, static_cast<int>(std::round(
+                static_cast<float>(base_vbl_hz * sub_per_vbl) * pace_scale)));
+            shell.pace_frame(effective_present_fps);
+            sub_slot = (sub_slot + 1) % sub_per_vbl;
         }
         return 0;
     }
 #endif
+
+    if (!test_smooth_dir.empty()) {
+        std::filesystem::create_directories(test_smooth_dir);
+        constexpr uint32_t kA4 = 0x00207ffeu;
+        auto write_ppm = [&](const std::filesystem::path& p, const std::vector<uint32_t>& fb) {
+            std::ofstream ppm(p, std::ios::binary);
+            ppm << "P6\n" << wof::runtime::AmigaVideo::kWidth << " " << wof::runtime::AmigaVideo::kHeight << "\n255\n";
+            for (uint32_t px : fb) {
+                const char rgb[3] = {
+                    static_cast<char>(px & 0xffu),
+                    static_cast<char>((px >> 8) & 0xffu),
+                    static_cast<char>((px >> 16) & 0xffu)
+                };
+                ppm.write(rgb, 3);
+            }
+        };
+        auto diff_pixels = [](const std::vector<uint32_t>& a, const std::vector<uint32_t>& b) -> int {
+            int d = 0;
+            for (std::size_t i = 0; i < a.size() && i < b.size(); ++i) {
+                if (a[i] != b[i]) ++d;
+            }
+            return d;
+        };
+
+        InterpSnapshot prev_s, curr_s;
+        int g_vbl = 0;
+        bool tested = false;
+        for (int f = 0; f < 3600 && !cpu.halted && !tested; ++f) {
+            // Skip intro & select default rank/mission/bombs, then launch & fly left!
+            const uint32_t p_ptr = cpu.read32(kA4 - 12818u);
+            const bool p_ok = (p_ptr >= 0x00200000u && p_ptr + 32u <= 0x00210000u);
+            const int16_t p_st = p_ok ? static_cast<int16_t>(cpu.read16(p_ptr + 12u)) : -1;
+            const int16_t p_x  = p_ok ? static_cast<int16_t>(cpu.read16(p_ptr + 2u))  : 0;
+            const int16_t bow  = static_cast<int16_t>(cpu.read16(kA4 - 23554u));
+
+            const int16_t elev_s = static_cast<int16_t>(cpu.read16(kA4 - 23658u));
+            const int16_t facing = p_ok ? static_cast<int16_t>(cpu.read16(p_ptr + 20u)) : -1;
+            const int16_t stern  = static_cast<int16_t>(cpu.read16(kA4 - 23552u));
+            const bool on_carrier_or_air = p_ok && (bow > 100) && (elev_s == 0) && (p_st == 0 || p_st == 1);
+            bool fire = (!on_carrier_or_air) && (elev_s != 2) && ((f % 16) < 3);
+            bool left = false, right = false, up = false;
+            if (bow > 100 && elev_s == 1) {
+                up = ((f % 12) < 6); // Raise elevator with chosen ordnance
+            } else if (on_carrier_or_air) {
+                if (p_st == 1 && p_x < stern - 110 && f < 900) {
+                    right = true; // Taxi toward stern first
+                } else {
+                    left = true;
+                    if (p_st == 1 && p_x <= bow + 48 && facing < 0) up = true;
+                    if (p_st == 0) up = true;
+                }
+            }
+            hal.ciaa_pra = fire ? 0x3fu : 0xffu;
+#ifdef WOF_HAS_SDL3
+            hal.joy1dat = wof::platform::SdlShell::encode_amiga_joydat(up, false, left, right);
+#else
+            hal.joy1dat = 0;
+#endif
+
+            const bool wait_r = (cpu.pc == 0x0010aa44u || cpu.pc == 0x0010aa48u) && (cpu.read32(cpu.a[7]) == 0x0010022cu);
+            const int16_t pend = static_cast<int16_t>(cpu.read16(kA4 - 15530u));
+
+            if (hal.delay_ticks > 0) {
+                --hal.delay_ticks;
+            } else if (wait_r && pend == 0 && ++g_vbl < 4) {
+                // parked
+            } else {
+                const InterpSnapshot before_s = wait_r ? capture_interp_snapshot(cpu) : InterpSnapshot{};
+                if (wait_r) g_vbl = 0;
+                uint64_t ran = 0;
+                while (!cpu.halted && !cpu.yield_frame && ran < 2000000 && hal.delay_ticks == 0) {
+                    run_all_modules(cpu, 4096);
+                    ran += 4096;
+                    if (cpu.pc == 0x0010aa44u || cpu.pc == 0x0010aa48u ||
+                        cpu.pc == 0x0010aa36u || cpu.pc == 0x0010aa3au) break;
+                }
+                cpu.yield_frame = false;
+                const bool now_r = (cpu.pc == 0x0010aa44u || cpu.pc == 0x0010aa48u) && (cpu.read32(cpu.a[7]) == 0x0010022cu);
+                if (wait_r && now_r) {
+                    prev_s = before_s;
+                    curr_s = capture_interp_snapshot(cpu);
+                    const int dx = std::abs(static_cast<int>(curr_s.plane_x) - static_cast<int>(prev_s.plane_x));
+                    if (prev_s.valid && curr_s.valid && dx >= 6 && dx < 120) {
+                        std::vector<uint32_t> fbs[5];
+                        hal.video.render_frame(cpu);
+                        fbs[0] = hal.video.framebuffer;
+                        write_ppm(test_smooth_dir / "smooth_00.ppm", fbs[0]);
+                        bool ok1 = render_interpolated_subframe(cpu, hal, prev_s, curr_s, 0.25f); fbs[1] = hal.video.framebuffer;
+                        bool ok2 = render_interpolated_subframe(cpu, hal, prev_s, curr_s, 0.50f); fbs[2] = hal.video.framebuffer;
+                        bool ok3 = render_interpolated_subframe(cpu, hal, prev_s, curr_s, 0.75f); fbs[3] = hal.video.framebuffer;
+                        bool ok4 = render_interpolated_subframe(cpu, hal, prev_s, curr_s, 1.00f); fbs[4] = hal.video.framebuffer;
+                        write_ppm(test_smooth_dir / "smooth_25.ppm", fbs[1]);
+                        write_ppm(test_smooth_dir / "smooth_50.ppm", fbs[2]);
+                        write_ppm(test_smooth_dir / "smooth_75.ppm", fbs[3]);
+                        write_ppm(test_smooth_dir / "smooth_100.ppm", fbs[4]);
+                        std::cout << "SMOOTH_TEST frame=" << f << " plane_x=" << prev_s.plane_x << "->" << curr_s.plane_x
+                                  << " plane_y=" << prev_s.plane_y << "->" << curr_s.plane_y
+                                  << " ok=" << ok1 << ok2 << ok3 << ok4
+                                  << " diff(0->25)=" << diff_pixels(fbs[0], fbs[1])
+                                  << " diff(25->50)=" << diff_pixels(fbs[1], fbs[2])
+                                  << " diff(50->75)=" << diff_pixels(fbs[2], fbs[3])
+                                  << " diff(75->100)=" << diff_pixels(fbs[3], fbs[4])
+                                  << " halted=" << cpu.halted << std::endl;
+                        tested = true;
+                    }
+                }
+            }
+            fire_vblank(cpu, hal);
+            fire_audio_interrupts(cpu, hal);
+        }
+        if (!tested) {
+            std::cout << "SMOOTH_TEST NOT_TRIGGERED pc=0x" << std::hex << cpu.pc
+                      << " halted=" << std::dec << cpu.halted
+                      << " prev_valid=" << prev_s.valid << " prev_x=" << prev_s.plane_x
+                      << " curr_valid=" << curr_s.valid << " curr_x=" << curr_s.plane_x
+                      << " bow=" << static_cast<int16_t>(cpu.read16(kA4 - 23554u))
+                      << " elev=" << static_cast<int16_t>(cpu.read16(kA4 - 23658u))
+                      << " spd=" << static_cast<int16_t>(cpu.read16(kA4 - 23530u)) << std::endl;
+        }
+        return tested ? 0 : 1;
+    }
 
     if (sim_frames > 0) {
         std::vector<int16_t> audio_buf(wof::runtime::AmigaAudio::kSampleRate / 50 * 2, 0);
