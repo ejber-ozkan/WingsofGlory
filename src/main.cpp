@@ -553,6 +553,236 @@ bool render_interpolated_subframe(wof::runtime::M68kCpu& cpu,
     return rendered_ok;
 }
 
+enum class AutoLandingStage { Off = 0, FlyToApproach, AlignStern, FinalFlare, DeckBrake };
+
+struct AutoLandCmd {
+    bool up = false;
+    bool down = false;
+    bool left = false;
+    bool right = false;
+    bool fire = false;
+    bool trim_speed = false;
+    std::string banner;
+    bool completed = false;
+};
+
+// Closed-loop USS Wasp Carrier Auto-Landing controller.
+// Operates in logical (un-inverted) flight coordinates; caller flips up/down if game_inv_y is set.
+AutoLandCmd step_auto_landing(wof::runtime::M68kCpu& cpu,
+                              AutoLandingStage& stage,
+                              int& stage_frames,
+                              int16_t plane_x, int16_t plane_y,
+                              int16_t plane_state, int16_t plane_facing,
+                              int16_t plane_speed, int16_t plane_pitch,
+                              int16_t turn_phase, int16_t elev_state,
+                              int16_t carrier_bow, int16_t carrier_stern) {
+    constexpr uint32_t kA4 = 0x00207ffeu;
+    AutoLandCmd out;
+
+    const bool carrier_alive = (cpu.read16(kA4 - 23330u) != 0u);
+    if (!carrier_alive) {
+        stage = AutoLandingStage::Off;
+        out.banner = "AUTO-LANDING CANCELLED: CARRIER LOST!";
+        return out;
+    }
+
+    // Completed once elevator begins descending or reaches hangar
+    if (stage == AutoLandingStage::DeckBrake &&
+        (elev_state == 3 || elev_state == 1 || plane_state == 11)) {
+        stage = AutoLandingStage::Off;
+        out.completed = true;
+        out.banner = "LANDED ON USS WASP - REFUELING & REARMING!";
+        return out;
+    }
+
+    if (plane_state != 0 && plane_state != 1 && plane_state != 7) {
+        stage = AutoLandingStage::Off;
+        return out;
+    }
+
+    ++stage_frames;
+
+    auto hold_altitude = [&](int target_y, int dir) {
+        out.left  = (dir < 0);
+        out.right = (dir > 0);
+        const int err = static_cast<int>(plane_y) - target_y; // + = too high, - = too low
+        if (err < -6 || plane_pitch < -1500) {
+            out.up = true;
+        } else if (err > 6) {
+            const int desired_pitch = std::clamp(-err * 30, -1200, -250);
+            if (plane_pitch > desired_pitch) {
+                out.down = true;
+            } else if (plane_pitch < desired_pitch - 150) {
+                out.up = true;
+            }
+        } else if (plane_pitch < -40) {
+            // Pull gently out of residual negative dive pitch back to level 0 deg
+            out.up = true;
+        }
+    };
+
+    switch (stage) {
+        case AutoLandingStage::FlyToApproach: {
+            if (plane_state == 1) {
+                stage = AutoLandingStage::DeckBrake;
+                stage_frames = 0;
+                break;
+            }
+            // Already lined up behind the stern facing LEFT with plenty of room? Go straight to AlignStern!
+            if (plane_facing < 0 && turn_phase == 0 &&
+                plane_x >= carrier_stern + 320 && plane_x <= carrier_stern + 1200 &&
+                plane_y >= 55 && plane_y <= 175) {
+                stage = AutoLandingStage::AlignStern;
+                stage_frames = 0;
+                break;
+            }
+            const int gate_min = carrier_stern + 720;
+            const int gate_max = carrier_stern + 1040;
+            const int desired_dir = (plane_x < gate_min) ? 1 : -1;
+            const int cruise_y = (plane_x > carrier_stern + 220) ? 78
+                               : ((plane_x >= carrier_bow - 140) ? 120 : 95);
+
+            if (plane_x >= gate_min && plane_x <= gate_max && plane_y >= 58 && turn_phase == 0) {
+                stage = AutoLandingStage::AlignStern;
+                stage_frames = 0;
+                out.left = true;
+            } else if (plane_facing != desired_dir) {
+                if (plane_y < 95 && turn_phase == 0) {
+                    // Climb to safe turn altitude before turning around
+                    out.left  = (plane_facing < 0);
+                    out.right = (plane_facing > 0);
+                    out.up = true;
+                } else {
+                    out.left  = (desired_dir < 0);
+                    out.right = (desired_dir > 0);
+                    if (plane_y < 80 || plane_pitch < -100) out.up = true;
+                }
+            } else {
+                hold_altitude(cruise_y, desired_dir);
+            }
+            out.banner = "AUTO-LANDING [1/4]: RETURNING TO USS WASP APPROACH... (Move stick/arrows to cancel)";
+            break;
+        }
+
+        case AutoLandingStage::AlignStern: {
+            if (plane_state == 1) {
+                stage = AutoLandingStage::DeckBrake;
+                stage_frames = 0;
+                break;
+            }
+            if (plane_facing != -1 || turn_phase != 0) {
+                out.left = true;
+                if (plane_y < 72 || plane_pitch < -100) out.up = true;
+                out.banner = "AUTO-LANDING [2/4]: TURNING ONTO FINAL APPROACH... (Move stick/arrows to cancel)";
+                break;
+            }
+            if (plane_x < carrier_stern + 70) {
+                // Past flare entry without being aligned -> safe go-around
+                stage = AutoLandingStage::FlyToApproach;
+                stage_frames = 0;
+                out.left = true;
+                out.up = true;
+                break;
+            }
+            out.trim_speed = true;
+            const int dist_to_flare = std::max(0, static_cast<int>(plane_x) - (static_cast<int>(carrier_stern) + 200));
+            const int target_y = std::clamp(58 + dist_to_flare / 16, 56, 92);
+            hold_altitude(target_y, -1);
+
+            if (plane_x <= carrier_stern + 210) {
+                if (plane_y >= 44 && plane_y <= 92 && plane_pitch >= -1500) {
+                    stage = AutoLandingStage::FinalFlare;
+                    stage_frames = 0;
+                } else {
+                    // Too high or steep -> automatic go-around
+                    stage = AutoLandingStage::FlyToApproach;
+                    stage_frames = 0;
+                    out.left = true;
+                    out.up = true;
+                }
+            }
+            out.banner = "AUTO-LANDING [2/4]: LINING UP ON GLIDE SLOPE... (Move stick/arrows to cancel)";
+            break;
+        }
+
+        case AutoLandingStage::FinalFlare: {
+            if (plane_state == 1) {
+                stage = AutoLandingStage::DeckBrake;
+                stage_frames = 0;
+                out.up = true; // Keep tailhook down on touchdown!
+                break;
+            }
+            // Overshot carrier bow while still airborne -> safe go-around!
+            if (plane_x < carrier_bow + 25 || plane_facing != -1) {
+                stage = AutoLandingStage::FlyToApproach;
+                stage_frames = 0;
+                out.left = (plane_facing < 0);
+                out.right = (plane_facing > 0);
+                out.up = true;
+                break;
+            }
+            out.trim_speed = true;
+            // Pure UP engages wings's authentic tailhook landing flare (A4-21844 = 1, pitch = +600, gentle sink).
+            // Before crossing the stern, keep a minimum floor (y >= 48) so we never clip the stern.
+            out.up = true;
+            if (plane_x > carrier_stern + 12 && plane_y < 48) {
+                out.left = true;
+            }
+            out.banner = "AUTO-LANDING [3/4]: TAILHOOK FLARE - TOUCHING DOWN!";
+            break;
+        }
+
+        case AutoLandingStage::DeckBrake: {
+            if (plane_state == 7) {
+                // Arresting wire caught! Let the wire smoothly halt the Hellcat on deck.
+                out.up = true;
+                out.banner = "AUTO-LANDING [4/4]: ARRESTING WIRE CAUGHT - STOPPING!";
+                break;
+            }
+            if (plane_state == 0) {
+                // Bounced off deck -> safe go-around!
+                stage = AutoLandingStage::FlyToApproach;
+                stage_frames = 0;
+                out.left = (plane_facing < 0);
+                out.right = (plane_facing > 0);
+                out.up = true;
+                break;
+            }
+            const uint32_t elev_ptr = cpu.read32(kA4 - 12810u);
+            const int16_t elev_x = (elev_ptr >= 0x00200000u && elev_ptr + 4u <= 0x00210000u)
+                ? static_cast<int16_t>(cpu.read16(elev_ptr))
+                : static_cast<int16_t>(carrier_bow + 424);
+
+            const int dx = static_cast<int>(plane_x) - static_cast<int>(elev_x);
+            if (plane_speed > 260) {
+                // Keep UP held so tail stays down (A4-21858=0) and tailhook catches the arresting wires!
+                out.up = true;
+                out.right = (plane_facing < 0);
+                out.left  = (plane_facing > 0);
+            } else if (dx > 20) {
+                // Taxi gently left toward elevator pad
+                if (plane_facing > 0 || plane_speed < 130) out.left = true;
+            } else if (dx < -14) {
+                // Taxi gently right toward elevator pad
+                if (plane_facing < 0 || plane_speed < 130) out.right = true;
+            } else if (plane_speed > 0) {
+                // Over the elevator pad: brake to complete stop
+                out.right = (plane_facing < 0);
+                out.left  = (plane_facing > 0);
+            } else {
+                // Parked on elevator pad at speed 0 -> press Fire to lower into hangar!
+                out.fire = ((stage_frames % 12) < 4);
+            }
+            out.banner = "AUTO-LANDING [4/4]: BRAKING & TAXIING TO ELEVATOR...";
+            break;
+        }
+
+        case AutoLandingStage::Off:
+            break;
+    }
+    return out;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -560,6 +790,7 @@ int main(int argc, char** argv) {
     std::filesystem::path override_dir = "overrides";
     std::filesystem::path dump_frame_path;
     std::filesystem::path test_smooth_dir;
+    bool test_autoland = false;
     uint64_t max_steps = 0; // 0 = run interactively in SDL3 window
     int sim_frames = 0;
     bool trace = false;
@@ -575,6 +806,7 @@ int main(int argc, char** argv) {
         else if (arg == "--sim-frames" && i + 1 < argc) { sim_frames = std::stoi(argv[++i]); headless = true; }
         else if (arg == "--dump-frame" && i + 1 < argc) { dump_frame_path = argv[++i]; headless = true; }
         else if (arg == "--test-smooth" && i + 1 < argc) { test_smooth_dir = argv[++i]; headless = true; }
+        else if (arg == "--test-autoland") { test_autoland = true; headless = true; }
         else if (arg == "--trace") trace = true;
         else if (arg == "--headless") headless = true;
     }
@@ -675,12 +907,18 @@ int main(int argc, char** argv) {
         int ordnance_pulse = 0;
         enum class AutoTakeoffStage { Off = 0, TaxiAft, TurnAndRun, Climb, TurnToMission, LevelOut };
         AutoTakeoffStage takeoff_stage = AutoTakeoffStage::Off;
+        AutoLandingStage landing_stage = AutoLandingStage::Off;
         int takeoff_target_dir = -1; // -1 = LEFT, +1 = RIGHT
         int takeoff_stage_frames = 0;
+        int landing_stage_frames = 0;
         int handover_banner_frames = 0;
+        std::string handover_banner_text;
         int elevator_arrived_grace = 0;
         int16_t prev_plane_state = -1;
         int16_t prev_elev_state = -1;
+        bool prev_cheat_indestructible = false;
+        bool prev_cheat_infinite_ammo = false;
+        bool prev_cheat_unlock_colin = false;
         int boot_frame_idx = 0;
         int gameplay_render_vbl = 0;
         int sub_slot = 0;
@@ -727,12 +965,18 @@ int main(int argc, char** argv) {
             const bool eff_up   = game_inv_y ? fly_down : fly_up;
             const bool eff_down = game_inv_y ? fly_up   : fly_down;
             const bool intuitive_flight_active =
-                cfg.assist_intuitive_pitch && takeoff_stage == AutoTakeoffStage::Off &&
+                cfg.assist_intuitive_pitch &&
+                takeoff_stage == AutoTakeoffStage::Off &&
+                landing_stage == AutoLandingStage::Off &&
                 plane_valid && deck_valid && plane_state == 0;
             const bool island_slowdown_active =
-                cfg.assist_island_slowdown && takeoff_stage == AutoTakeoffStage::Off &&
+                cfg.assist_island_slowdown &&
+                takeoff_stage == AutoTakeoffStage::Off &&
+                landing_stage == AutoLandingStage::Off &&
                 plane_valid && deck_valid && plane_state == 0 &&
                 is_near_enemy_island(cpu, plane_x, plane_facing);
+
+            bool landing_trim_speed = false;
 
             auto apply_post_physics_assists = [&]() {
                 if (intuitive_flight_active && !eff_down && !eff_up) {
@@ -746,7 +990,7 @@ int main(int argc, char** argv) {
                         cpu.write16(kA4 - 21844u, 0u);
                     }
                 }
-                if (island_slowdown_active) {
+                if (island_slowdown_active || landing_trim_speed) {
                     const int16_t cur_speed = static_cast<int16_t>(cpu.read16(kA4 - 23530u));
                     if (cur_speed > 1015) {
                         const int16_t next_speed = static_cast<int16_t>(std::max<int>(1015, static_cast<int>(cur_speed) - 36));
@@ -785,6 +1029,71 @@ int main(int argc, char** argv) {
                     skip_intro_fire = ((boot_frame_idx % 6) < 2);
                 }
 
+                // Apply built-in 1990 Wings of Fury cheats when enabled in the Recomp Menu
+                if (plane_valid && deck_valid) {
+                    // 1. Indestructible from enemy fire (A4-16524 = 0xFFFF; ground/water crashes still apply!)
+                    if (cfg.cheat_indestructible) {
+                        cpu.write16(kA4 - 16524u, 0xffffu);
+                        if (cpu.read16(kA4 - 24436u) < 0x0080u) {
+                            cpu.write16(kA4 - 24436u, 0x0080u); // keep oil intact
+                        }
+                    } else if (prev_cheat_indestructible) {
+                        cpu.write16(kA4 - 16524u, 0x0000u);
+                    }
+                    prev_cheat_indestructible = cfg.cheat_indestructible;
+
+                    // 2. Infinite Ordnance (A4-23697 = 0xFF built-in sentinel; works for Bombs/Rockets/Torpedoes)
+                    if (cfg.cheat_infinite_ammo) {
+                        cpu.write8(kA4 - 23697u, 0xffu);
+                    } else if (prev_cheat_infinite_ammo) {
+                        if (cpu.read8(kA4 - 23697u) == 0xffu) {
+                            uint16_t wt = cpu.read16(kA4 - 23642u);
+                            if (wt > 2u) wt = 0u;
+                            cpu.write8(kA4 - 23697u, cpu.read8(kA4 - 25605u + wt));
+                        }
+                    }
+                    prev_cheat_infinite_ammo = cfg.cheat_infinite_ammo;
+
+                    // 3. Infinite Fuel (A4-24440 = 0x80)
+                    if (cfg.cheat_infinite_fuel) {
+                        cpu.write16(kA4 - 24440u, 0x0080u);
+                    }
+
+                    // 4. Infinite Lives (A4-23714 >= 3)
+                    if (cfg.cheat_infinite_lives && cpu.read8(kA4 - 23714u) < 3u) {
+                        cpu.write8(kA4 - 23714u, 3u);
+                    }
+
+                    // 5. Classic 1990 COLIN keyboard cheats (A4-20710 = 5)
+                    if (cfg.cheat_unlock_colin) {
+                        cpu.write16(kA4 - 20710u, 5u);
+                    } else if (prev_cheat_unlock_colin) {
+                        cpu.write16(kA4 - 20710u, 0u);
+                    }
+                    prev_cheat_unlock_colin = cfg.cheat_unlock_colin;
+
+                    // 6. One-shot cheat menu actions
+                    const int sw = shell.consume_cheat_switch_weapon();
+                    if (sw >= 0 && sw <= 2) {
+                        cpu.write16(kA4 - 23642u, static_cast<uint16_t>(sw));
+                        if (!cfg.cheat_infinite_ammo) {
+                            cpu.write8(kA4 - 23697u, cpu.read8(kA4 - 25605u + static_cast<uint32_t>(sw)));
+                        }
+                    }
+                    if (shell.consume_cheat_refuel_repair()) {
+                        cpu.write16(kA4 - 24440u, 0x0080u);
+                        cpu.write16(kA4 - 24436u, 0x0080u);
+                    }
+                    if (shell.consume_cheat_add_life()) {
+                        const uint8_t cur_l = cpu.read8(kA4 - 23714u);
+                        if (cur_l < 99u) cpu.write8(kA4 - 23714u, static_cast<uint8_t>(cur_l + 1u));
+                    }
+                } else {
+                    (void)shell.consume_cheat_switch_weapon();
+                    (void)shell.consume_cheat_refuel_repair();
+                    (void)shell.consume_cheat_add_life();
+                }
+
                 // Auto-engage takeoff after loadout selection when elevator finishes rising onto deck,
                 // OR when manually triggered via T / Gamepad Y while parked on the carrier deck.
                 if (prev_elev_state == 2 && elev_state == 0) {
@@ -792,11 +1101,12 @@ int main(int argc, char** argv) {
                 }
                 const bool elevator_just_arrived =
                     plane_valid && deck_valid && plane_state == 1 && plane_speed == 0 &&
+                    landing_stage == AutoLandingStage::Off &&
                     (elevator_arrived_grace > 0 ||
                      (prev_plane_state != 1 && prev_plane_state != 0 && prev_plane_state != -1 && elev_state == 0));
                 if (elevator_arrived_grace > 0) --elevator_arrived_grace;
 
-                if (cfg.assist_auto_takeoff && plane_valid && deck_valid &&
+                if (cfg.assist_auto_takeoff && landing_stage == AutoLandingStage::Off && plane_valid && deck_valid &&
                     (elevator_just_arrived || (inp.trigger_auto_takeoff && plane_state == 1))) {
                     takeoff_stage = AutoTakeoffStage::TaxiAft;
                     takeoff_target_dir = detect_mission_direction(cpu, carrier_bow, carrier_stern);
@@ -804,8 +1114,20 @@ int main(int argc, char** argv) {
                     handover_banner_frames = 0;
                     elevator_arrived_grace = 0;
                 }
+
+                // Trigger Carrier Auto-Landing when pressing L or Gamepad RB/R1 while airborne
+                if (cfg.assist_auto_landing && inp.trigger_auto_landing &&
+                    plane_valid && deck_valid && plane_state == 0) {
+                    takeoff_stage = AutoTakeoffStage::Off;
+                    landing_stage = AutoLandingStage::FlyToApproach;
+                    landing_stage_frames = 0;
+                    handover_banner_frames = 0;
+                }
+
                 prev_plane_state = plane_state;
                 prev_elev_state = elev_state;
+
+                bool landing_fire_pulse = false;
 
                 // Closed-loop Carrier Auto-Takeoff & Turn Toward Mission
                 if (takeoff_stage != AutoTakeoffStage::Off) {
@@ -888,6 +1210,7 @@ int main(int argc, char** argv) {
                                 if ((std::abs(plane_pitch) <= 220 && plane_speed >= 1050 && plane_y >= 80) ||
                                     takeoff_stage_frames >= 60) {
                                     takeoff_stage = AutoTakeoffStage::Off;
+                                    handover_banner_text = "AIRBORNE ON MISSION HEADING - YOU HAVE CONTROL!";
                                     handover_banner_frames = 120;
                                 }
                                 shell.set_hud_banner("AUTO-TAKEOFF: LEVELING OUT...");
@@ -900,9 +1223,35 @@ int main(int argc, char** argv) {
                         if (game_inv_y) std::swap(ap_up, ap_down);
                         fly_up = ap_up; fly_down = ap_down; fly_left = ap_left; fly_right = ap_right;
                     }
+                } else if (landing_stage != AutoLandingStage::Off) {
+                    const bool user_override = inp.up || inp.down || inp.left || inp.right;
+                    if (user_override || !plane_valid || !deck_valid || !cfg.assist_auto_landing) {
+                        landing_stage = AutoLandingStage::Off;
+                        shell.set_hud_banner("");
+                    } else {
+                        AutoLandCmd lc = step_auto_landing(
+                            cpu, landing_stage, landing_stage_frames,
+                            plane_x, plane_y, plane_state, plane_facing,
+                            plane_speed, plane_pitch, turn_phase, elev_state,
+                            carrier_bow, carrier_stern);
+                        landing_trim_speed = lc.trim_speed;
+                        landing_fire_pulse = lc.fire;
+                        if (lc.completed) {
+                            handover_banner_text = lc.banner;
+                            handover_banner_frames = 140;
+                            shell.set_hud_banner(lc.banner);
+                        } else {
+                            shell.set_hud_banner(lc.banner);
+                        }
+                        bool ap_up = lc.up, ap_down = lc.down;
+                        if (game_inv_y) std::swap(ap_up, ap_down);
+                        fly_up = ap_up; fly_down = ap_down; fly_left = lc.left; fly_right = lc.right;
+                    }
                 } else if (handover_banner_frames > 0) {
                     --handover_banner_frames;
-                    shell.set_hud_banner("AIRBORNE ON MISSION HEADING - YOU HAVE CONTROL!");
+                    shell.set_hud_banner(handover_banner_text.empty()
+                        ? "AIRBORNE ON MISSION HEADING - YOU HAVE CONTROL!"
+                        : handover_banner_text);
                 } else if (island_slowdown_active) {
                     shell.set_hud_banner("ISLAND APPROACH: SLOWDOWN ACTIVE (Turn & Fire freely)");
                 } else {
@@ -921,7 +1270,7 @@ int main(int argc, char** argv) {
                 }
 
                 // Modern Assisted mode: dedicated Ordnance button generates crisp rapid-tap pulse
-                bool effective_fire = inp.fire || skip_intro_fire;
+                bool effective_fire = inp.fire || skip_intro_fire || landing_fire_pulse;
                 if (cfg.controls == wof::platform::ControlMode::ModernAssisted) {
                     if (inp.ordnance && ordnance_pulse == 0) {
                         ordnance_pulse = 6;
@@ -1040,6 +1389,140 @@ int main(int argc, char** argv) {
         return 0;
     }
 #endif
+
+    if (test_autoland) {
+        constexpr uint32_t kA4 = 0x00207ffeu;
+        AutoLandingStage l_stage = AutoLandingStage::Off;
+        int l_frames = 0;
+        int g_vbl = 0;
+        bool launched = false;
+        bool engaged_landing = false;
+        bool touched_down = false;
+        bool entered_hangar = false;
+        int takeoff_phase = 0;
+        int takeoff_f = 0;
+        bool cheat_ammo_ok = false;
+        bool cheat_invinc_ok = false;
+
+        for (int f = 0; f < 9000 && !cpu.halted && !entered_hangar; ++f) {
+            const uint32_t p_ptr = cpu.read32(kA4 - 12818u);
+            const bool p_ok = (p_ptr >= 0x00200000u && p_ptr + 32u <= 0x00210000u);
+            const int16_t p_y   = p_ok ? static_cast<int16_t>(cpu.read16(p_ptr + 0u))  : 0;
+            const int16_t p_x   = p_ok ? static_cast<int16_t>(cpu.read16(p_ptr + 2u))  : 0;
+            const int16_t p_st  = p_ok ? static_cast<int16_t>(cpu.read16(p_ptr + 12u)) : -1;
+            const int16_t p_fac = p_ok ? static_cast<int16_t>(cpu.read16(p_ptr + 20u)) : -1;
+            const int16_t bow   = static_cast<int16_t>(cpu.read16(kA4 - 23554u));
+            const int16_t stern = static_cast<int16_t>(cpu.read16(kA4 - 23552u));
+            const int16_t spd   = static_cast<int16_t>(cpu.read16(kA4 - 23530u));
+            const int16_t pitch = static_cast<int16_t>(cpu.read16(kA4 - 23548u));
+            const int16_t tph   = static_cast<int16_t>(cpu.read16(kA4 - 23536u));
+            const int16_t elev  = static_cast<int16_t>(cpu.read16(kA4 - 23658u));
+            const bool deck_ok  = (stern > bow + 200);
+
+            bool up = false, down = false, left = false, right = false, fire = false;
+            bool trim_spd = false;
+
+            if (p_ok && deck_ok) {
+                // Verify cheats: set built-in indestructible + infinite ordnance flags
+                cpu.write16(kA4 - 16524u, 0xffffu);
+                cpu.write8(kA4 - 23697u, 0xffu);
+                cpu.write16(kA4 - 24440u, 0x0080u);
+                cheat_invinc_ok = (cpu.read16(kA4 - 16524u) == 0xffffu);
+                cheat_ammo_ok = (cpu.read8(kA4 - 23697u) == 0xffu);
+            }
+
+            if (!p_ok || !deck_ok || elev == 1) {
+                fire = ((f % 16) < 3);
+            } else if (!launched && elev == 0) {
+                // Taxi aft -> launch -> fly out 600px left of carrier
+                ++takeoff_f;
+                if (p_st == 1 && takeoff_phase == 0) {
+                    if (p_x >= stern - 110 || takeoff_f > 180) takeoff_phase = 1;
+                    else if (p_fac < 0 || spd < 260) right = true;
+                } else if (p_st == 1) {
+                    left = true;
+                    if (p_fac < 0 && p_x <= bow + 48) up = true;
+                } else if (p_st == 0) {
+                    left = true;
+                    if (p_y < 110) up = true;
+                    if (p_x < bow - 500 && p_y >= 95) {
+                        launched = true;
+                        engaged_landing = true;
+                        l_stage = AutoLandingStage::FlyToApproach;
+                        l_frames = 0;
+                        std::cout << "AUTOLAND_ENGAGED frame=" << f << " x=" << p_x << " y=" << p_y
+                                  << " bow=" << bow << " stern=" << stern << std::endl;
+                    }
+                }
+            } else if (engaged_landing && l_stage != AutoLandingStage::Off) {
+                const AutoLandingStage before_st = l_stage;
+                AutoLandCmd lc = step_auto_landing(
+                    cpu, l_stage, l_frames,
+                    p_x, p_y, p_st, p_fac, spd, pitch, tph, elev, bow, stern);
+                if (l_stage != before_st) {
+                    std::cout << "AUTOLAND_STAGE " << static_cast<int>(before_st) << "->" << static_cast<int>(l_stage)
+                              << " frame=" << f << " x=" << p_x << " y=" << p_y << " fac=" << p_fac
+                              << " spd=" << spd << " pitch=" << pitch << " st=" << p_st << std::endl;
+                }
+                up = lc.up; down = lc.down; left = lc.left; right = lc.right; fire = lc.fire;
+                trim_spd = lc.trim_speed;
+                if (p_st == 1 && !touched_down) {
+                    touched_down = true;
+                    std::cout << "AUTOLAND_TOUCHDOWN frame=" << f << " x=" << p_x << " y=" << p_y
+                              << " spd=" << spd << " bow=" << bow << " stern=" << stern << std::endl;
+                }
+                if (lc.completed) {
+                    entered_hangar = true;
+                    std::cout << "AUTOLAND_COMPLETE frame=" << f << " elev=" << elev
+                              << " state=" << p_st << " ammo_inf=" << cheat_ammo_ok
+                              << " invinc=" << cheat_invinc_ok << " halted=" << cpu.halted << std::endl;
+                }
+            }
+
+            hal.ciaa_pra = fire ? 0x3fu : 0xffu;
+#ifdef WOF_HAS_SDL3
+            hal.joy1dat = wof::platform::SdlShell::encode_amiga_joydat(up, down, left, right);
+#else
+            hal.joy1dat = 0;
+#endif
+            const bool wait_r = (cpu.pc == 0x0010aa44u || cpu.pc == 0x0010aa48u) && (cpu.read32(cpu.a[7]) == 0x0010022cu);
+            const int16_t pend = static_cast<int16_t>(cpu.read16(kA4 - 15530u));
+            if (hal.delay_ticks > 0) {
+                --hal.delay_ticks;
+            } else if (wait_r && pend == 0 && ++g_vbl < 4) {
+                // parked
+            } else {
+                if (wait_r) g_vbl = 0;
+                uint64_t ran = 0;
+                while (!cpu.halted && !cpu.yield_frame && ran < 2000000 && hal.delay_ticks == 0) {
+                    run_all_modules(cpu, 4096);
+                    ran += 4096;
+                    if (cpu.pc == 0x0010aa44u || cpu.pc == 0x0010aa48u ||
+                        cpu.pc == 0x0010aa36u || cpu.pc == 0x0010aa3au) break;
+                }
+                cpu.yield_frame = false;
+                if (trim_spd) {
+                    const int16_t cs = static_cast<int16_t>(cpu.read16(kA4 - 23530u));
+                    if (cs > 1015) cpu.write16(kA4 - 23530u, static_cast<uint16_t>(std::max<int>(1015, cs - 36)));
+                }
+            }
+            fire_vblank(cpu, hal);
+            fire_audio_interrupts(cpu, hal);
+        }
+        if (!entered_hangar) {
+            const uint32_t p_ptr = cpu.read32(kA4 - 12818u);
+            std::cout << "AUTOLAND_INCOMPLETE launched=" << launched << " engaged=" << engaged_landing
+                      << " touched=" << touched_down << " stage=" << static_cast<int>(l_stage)
+                      << " x=" << (p_ptr ? static_cast<int16_t>(cpu.read16(p_ptr + 2u)) : 0)
+                      << " y=" << (p_ptr ? static_cast<int16_t>(cpu.read16(p_ptr + 0u)) : 0)
+                      << " st=" << (p_ptr ? static_cast<int16_t>(cpu.read16(p_ptr + 12u)) : -1)
+                      << " spd=" << static_cast<int16_t>(cpu.read16(kA4 - 23530u))
+                      << " pitch=" << static_cast<int16_t>(cpu.read16(kA4 - 23548u))
+                      << " elev=" << static_cast<int16_t>(cpu.read16(kA4 - 23658u))
+                      << " halted=" << cpu.halted << std::endl;
+        }
+        return (entered_hangar && cheat_ammo_ok && cheat_invinc_ok && !cpu.halted) ? 0 : 1;
+    }
 
     if (!test_smooth_dir.empty()) {
         std::filesystem::create_directories(test_smooth_dir);

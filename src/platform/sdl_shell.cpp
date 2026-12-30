@@ -430,6 +430,24 @@ bool SdlShell::consume_override_rescan_request() {
     return r;
 }
 
+int SdlShell::consume_cheat_switch_weapon() {
+    const int w = cheat_switch_weapon_req_;
+    cheat_switch_weapon_req_ = -1;
+    return w;
+}
+
+bool SdlShell::consume_cheat_refuel_repair() {
+    const bool r = cheat_refuel_repair_req_;
+    cheat_refuel_repair_req_ = false;
+    return r;
+}
+
+bool SdlShell::consume_cheat_add_life() {
+    const bool r = cheat_add_life_req_;
+    cheat_add_life_req_ = false;
+    return r;
+}
+
 void SdlShell::scan_overrides_summary() {
     const auto sc = wof::assets::count_overrides(override_root_);
     std::ostringstream oss;
@@ -560,11 +578,17 @@ void SdlShell::load_settings() {
             else if (k == "input_gamepad")         settings_.input_gamepad = (std::stoi(v) != 0);
             else if (k == "stick_deadzone")        settings_.stick_deadzone = std::stof(v);
             else if (k == "assist_auto_takeoff")   settings_.assist_auto_takeoff = (std::stoi(v) != 0);
+            else if (k == "assist_auto_landing")   settings_.assist_auto_landing = (std::stoi(v) != 0);
             else if (k == "assist_intuitive_pitch")settings_.assist_intuitive_pitch = (std::stoi(v) != 0);
             else if (k == "assist_island_slowdown")settings_.assist_island_slowdown = (std::stoi(v) != 0);
             else if (k == "island_slowdown_pace")  settings_.island_slowdown_pace = std::clamp(std::stof(v), 0.50f, 1.0f);
             else if (k == "assist_carrier_landing")settings_.assist_carrier_landing = (std::stoi(v) != 0);
             else if (k == "assist_torpedo_cue")    settings_.assist_torpedo_cue = (std::stoi(v) != 0);
+            else if (k == "cheat_indestructible")  settings_.cheat_indestructible = (std::stoi(v) != 0);
+            else if (k == "cheat_infinite_ammo")   settings_.cheat_infinite_ammo = (std::stoi(v) != 0);
+            else if (k == "cheat_infinite_fuel")   settings_.cheat_infinite_fuel = (std::stoi(v) != 0);
+            else if (k == "cheat_infinite_lives")  settings_.cheat_infinite_lives = (std::stoi(v) != 0);
+            else if (k == "cheat_unlock_colin")    settings_.cheat_unlock_colin = (std::stoi(v) != 0);
             else if (k == "custom_image_overrides")settings_.custom_image_overrides = (std::stoi(v) != 0);
             else if (k == "skip_intro")            settings_.skip_intro = (std::stoi(v) != 0);
             else if (k == "master_volume")         settings_.master_volume = std::stof(v);
@@ -597,11 +621,17 @@ void SdlShell::save_settings() const {
         << "input_gamepad=" << (settings_.input_gamepad ? 1 : 0) << "\n"
         << "stick_deadzone=" << settings_.stick_deadzone << "\n"
         << "assist_auto_takeoff=" << (settings_.assist_auto_takeoff ? 1 : 0) << "\n"
+        << "assist_auto_landing=" << (settings_.assist_auto_landing ? 1 : 0) << "\n"
         << "assist_intuitive_pitch=" << (settings_.assist_intuitive_pitch ? 1 : 0) << "\n"
         << "assist_island_slowdown=" << (settings_.assist_island_slowdown ? 1 : 0) << "\n"
         << "island_slowdown_pace=" << settings_.island_slowdown_pace << "\n"
         << "assist_carrier_landing=" << (settings_.assist_carrier_landing ? 1 : 0) << "\n"
         << "assist_torpedo_cue=" << (settings_.assist_torpedo_cue ? 1 : 0) << "\n"
+        << "cheat_indestructible=" << (settings_.cheat_indestructible ? 1 : 0) << "\n"
+        << "cheat_infinite_ammo=" << (settings_.cheat_infinite_ammo ? 1 : 0) << "\n"
+        << "cheat_infinite_fuel=" << (settings_.cheat_infinite_fuel ? 1 : 0) << "\n"
+        << "cheat_infinite_lives=" << (settings_.cheat_infinite_lives ? 1 : 0) << "\n"
+        << "cheat_unlock_colin=" << (settings_.cheat_unlock_colin ? 1 : 0) << "\n"
         << "custom_image_overrides=" << (settings_.custom_image_overrides ? 1 : 0) << "\n"
         << "skip_intro=" << (settings_.skip_intro ? 1 : 0) << "\n"
         << "master_volume=" << settings_.master_volume << "\n"
@@ -649,10 +679,17 @@ void SdlShell::apply_authentic_preset() {
     settings_.vfx_screen_shake = false;
     settings_.vfx_dynamic_lighting = false;
     settings_.controls = ControlMode::ClassicAmiga1Button;
+    settings_.assist_auto_takeoff = false;
+    settings_.assist_auto_landing = false;
     settings_.assist_intuitive_pitch = false;
     settings_.assist_island_slowdown = false;
     settings_.assist_carrier_landing = false;
     settings_.assist_torpedo_cue = false;
+    settings_.cheat_indestructible = false;
+    settings_.cheat_infinite_ammo = false;
+    settings_.cheat_infinite_fuel = false;
+    settings_.cheat_infinite_lives = false;
+    settings_.cheat_unlock_colin = false;
     settings_.custom_image_overrides = false;
     update_title();
 }
@@ -670,6 +707,8 @@ void SdlShell::apply_modern_preset() {
     settings_.vfx_screen_shake = true;
     settings_.vfx_dynamic_lighting = true;
     settings_.controls = ControlMode::ModernAssisted;
+    settings_.assist_auto_takeoff = true;
+    settings_.assist_auto_landing = true;
     settings_.assist_intuitive_pitch = true;
     settings_.assist_island_slowdown = true;
     settings_.island_slowdown_pace = 0.75f;
@@ -832,6 +871,7 @@ void SdlShell::draw_recomp_menu() {
             ImGui::Checkbox("Gamepad", &settings_.input_gamepad);
 
             ImGui::Checkbox("Auto-Takeoff & Turn to Mission (Press T or Y/Triangle)", &settings_.assist_auto_takeoff);
+            ImGui::Checkbox("Auto-Landing on Carrier (Press L or RB/R1 in flight)", &settings_.assist_auto_landing);
             ImGui::Checkbox("Intuitive Up/Down Flight (Up Climbs, Release Auto-Levels)", &settings_.assist_intuitive_pitch);
             ImGui::Checkbox("Auto-Slowdown Near Enemy Islands (Turn & Fire freely)", &settings_.assist_island_slowdown);
             if (settings_.assist_island_slowdown) {
@@ -844,8 +884,31 @@ void SdlShell::draw_recomp_menu() {
             ImGui::Checkbox("Torpedo Release Altitude Cue", &settings_.assist_torpedo_cue);
             ImGui::SliderFloat("Analog Stick Deadzone", &settings_.stick_deadzone, 0.05f, 0.60f);
             ImGui::Text("Gamepad: %s", gamepad_summary_.c_str());
-            ImGui::TextDisabled("Keys: Arrows/WASD = Move/Fly | Space/Enter/Z = Select/Fire | X = Ordnance | P = Pause");
-            ImGui::TextDisabled("Pad: Stick/D-Pad = Move/Fly | A/Cross/RT = Select/Fire | B/Circle = Ordnance | Back/Share = Menu");
+            ImGui::TextDisabled("Keys: Arrows/WASD = Move/Fly | Space/Enter/Z = Select/Fire | X = Ordnance | L = Auto-Land | P = Pause");
+            ImGui::TextDisabled("Pad: Stick/D-Pad = Move/Fly | A/Cross/RT = Select/Fire | B/Circle = Ordnance | RB/R1 = Auto-Land");
+        }
+
+        if (ImGui::CollapsingHeader("Cheats (Built-in 1990 Engine Flags)")) {
+            ImGui::Checkbox("Indestructible (Enemy Fire)", &settings_.cheat_indestructible);
+            ImGui::TextDisabled("  Immune to AA flak, ship fire, soldiers & enemy fighters; hitting ground/water still crashes.");
+            ImGui::Checkbox("Infinite Ordnance (Bombs / Rockets / Torpedoes)", &settings_.cheat_infinite_ammo);
+            ImGui::TextDisabled("  Uses original 1990 infinite-ammo flag (machine gun is already unlimited).");
+            ImGui::Checkbox("Infinite Fuel", &settings_.cheat_infinite_fuel);
+            ImGui::Checkbox("Infinite Lives (Extra Planes)", &settings_.cheat_infinite_lives);
+            ImGui::Checkbox("Unlock Classic 1990 'COLIN' Keyboard Cheats", &settings_.cheat_unlock_colin);
+            ImGui::TextDisabled("  Enables original Amiga keys: F=Fuel, P=+1 Life, M=Inf. Ammo, C=Weapon, D=Invulnerable.");
+
+            ImGui::Spacing();
+            ImGui::Text("Switch Ordnance Mid-Flight:");
+            if (ImGui::Button("Bombs"))     cheat_switch_weapon_req_ = 0;
+            ImGui::SameLine();
+            if (ImGui::Button("Rockets"))   cheat_switch_weapon_req_ = 1;
+            ImGui::SameLine();
+            if (ImGui::Button("Torpedoes")) cheat_switch_weapon_req_ = 2;
+
+            if (ImGui::Button("Refuel & Repair Oil Now")) cheat_refuel_repair_req_ = true;
+            ImGui::SameLine();
+            if (ImGui::Button("+1 Extra Life"))           cheat_add_life_req_ = true;
         }
 
         if (ImGui::CollapsingHeader("Audio (Amiga Paula 4-Channel)")) {
@@ -969,6 +1032,8 @@ InputState SdlShell::poll_input() {
                     continue;
                 } else if (ev.key.scancode == SDL_SCANCODE_T && settings_.assist_auto_takeoff && !ImGui::GetIO().WantCaptureKeyboard) {
                     st.trigger_auto_takeoff = true;
+                } else if (ev.key.scancode == SDL_SCANCODE_L && settings_.assist_auto_landing && !ImGui::GetIO().WantCaptureKeyboard) {
+                    st.trigger_auto_landing = true;
                 }
             }
             if (settings_.input_keyboard && !ImGui::GetIO().WantCaptureKeyboard) {
@@ -1012,6 +1077,8 @@ InputState SdlShell::poll_input() {
                 show_menu_ = !show_menu_;
             } else if (down && ev.gbutton.button == SDL_GAMEPAD_BUTTON_NORTH && settings_.assist_auto_takeoff) {
                 st.trigger_auto_takeoff = true;
+            } else if (down && ev.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER && settings_.assist_auto_landing) {
+                st.trigger_auto_landing = true;
             } else if (settings_.input_gamepad) {
                 // Also synthesize Amiga rawkeys for menu navigation from Gamepad D-Pad / A / Start
                 int rk = -1;

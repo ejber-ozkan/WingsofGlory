@@ -50,11 +50,19 @@ struct RecompSettings {
     bool input_gamepad = true;
     float stick_deadzone = 0.28f;
     bool assist_auto_takeoff = true;
+    bool assist_auto_landing = true;
     bool assist_intuitive_pitch = true; // UP alone climbs; releasing DOWN auto-levels nose
     bool assist_island_slowdown = true;
     float island_slowdown_pace = 0.75f; // 0.50..1.00 tactical frame pace near enemy islands
     bool assist_carrier_landing = false;
     bool assist_torpedo_cue = false;
+
+    // Cheats (wired directly to wings's built-in 1990 engine flags)
+    bool cheat_indestructible = false;  // A4-16524 = 0xFFFF (immune to enemy fire; ground crashes still apply)
+    bool cheat_infinite_ammo = false;   // A4-23697 = 0xFF (infinite bombs/rockets/torpedoes; MG already unlimited)
+    bool cheat_infinite_fuel = false;   // A4-24440 = 0x80
+    bool cheat_infinite_lives = false;  // A4-23714 >= 3
+    bool cheat_unlock_colin = false;    // A4-20710 = 5 (unlock classic 1990 COLIN keyboard cheats)
 
     bool custom_image_overrides = false;
     bool skip_intro = false;
@@ -78,6 +86,7 @@ struct InputState {
     bool fire = false;
     bool ordnance = false;
     bool trigger_auto_takeoff = false;
+    bool trigger_auto_landing = false;
     bool mouse_left = false;
     bool quit = false;
     std::vector<AmigaKeyEvent> events;
@@ -107,6 +116,11 @@ public:
     void set_hud_banner(std::string text) { hud_banner_ = std::move(text); }
     void set_asset_paths(std::filesystem::path asset_root, std::filesystem::path override_root);
     bool consume_override_rescan_request();
+
+    // One-shot cheat actions triggered from the Recomp Menu
+    int  consume_cheat_switch_weapon(); // -1 = none, 0 = Bombs, 1 = Rockets, 2 = Torpedoes
+    bool consume_cheat_refuel_repair();
+    bool consume_cheat_add_life();
 
     static uint16_t encode_amiga_joydat(bool up, bool down, bool left, bool right);
 
@@ -145,6 +159,9 @@ private:
     std::string override_summary_ = "Not scanned";
     std::string export_status_;
     bool override_rescan_requested_ = false;
+    int  cheat_switch_weapon_req_ = -1;
+    bool cheat_refuel_repair_req_ = false;
+    bool cheat_add_life_req_ = false;
     float shake_energy_ = 0.0f;
     float prev_hot_ratio_ = 0.0f;
     uint32_t frame_counter_ = 0;

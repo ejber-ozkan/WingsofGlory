@@ -41,10 +41,15 @@ All enhancements are optional, auto-saved to your OS user preferences (`settings
   - Full **Xbox, PlayStation (PS4 / PS5), and Nintendo Switch** gamepad support via SDL3 HIDAPI, plus independent **Keyboard / Mouse / Gamepad** toggles for menus and flight
   - **Classic Amiga 1-Button** mode or **Modern Assisted** mode (separate Machine Gun and instant Ordnance fire button)
   - **Auto-Takeoff & Turn Toward Mission:** Closed-loop carrier takeoff autopilot (auto-engages after weapon selection or press `T` / Gamepad `Y` on deck; move stick/arrows anytime to take manual control)
+  - **Auto-Landing on Carrier:** Closed-loop return-to-carrier autopilot (toggleable ON/OFF; press `L` / Gamepad `RB` or `R1` anytime in flight to return to the USS Wasp, line up on the stern glide slope, flare with the tailhook onto the flight deck, brake, taxi onto the elevator, and lower into the hangar to refuel & rearm; move stick/arrows anytime to take manual control)
   - **Intuitive Up/Down Flight:** Pressing Up alone climbs smoothly and releasing Down auto-levels your nose back to `0°` (while keeping the classic carrier landing flare on low carrier approaches)
   - **Auto-Slowdown Near Enemy Islands:** Automatically trims airspeed to safe non-stalling cruise (`1015`) and gently eases approach pace (`50%`–`100%` slider) when nearing or flying over active enemy islands while keeping full freedom to turn, climb, dive, and fire
   - **Carrier Landing Glide-Slope** & **Torpedo Release Altitude** HUD overlays
   - **Skip Intro on Launch** toggle
+- **Cheats (Built-in 1990 Engine Flags):**
+  - **Indestructible (Enemy Fire):** Uses `wings`'s built-in invulnerability flag (`A4-16524`) — immune to AA flak, ship fire, soldiers, and enemy fighters while hitting the ground/ocean still crashes normally
+  - **Infinite Ordnance (All Types):** Uses `wings`'s built-in infinite-ordnance flag (`A4-23697`) for Bombs, Rockets, and Torpedoes (machine gun is already unlimited)
+  - **Infinite Fuel**, **Infinite Lives**, **Switch Ordnance Mid-Flight (Bombs / Rockets / Torpedoes)**, **Refuel & Repair Oil Now**, **+1 Extra Life**, and an optional toggle to unlock the classic 1990 **`COLIN`** keyboard cheats (`F`/`P`/`M`/`C`/`D`)
 
 ### Bring Your Own Images & Audio (`overrides/`)
 - **One-Click Asset Exporter:** Run `wof_extract --dump-pngs` or click **Export Editable PNGs & WAVs...** in the Recomp Menu / Launcher to export:
@@ -129,6 +134,7 @@ cmake --build build --config Release --target wof_extract m68k_recomp
 | Machine Gun / Menu Select | `Space`, `Z`, `Ctrl`, or `Enter` | `A` / `Cross` or Right Trigger |
 | Ordnance (Modern Assisted) | `X` or `Left Shift` | `B` / `Circle`, `X` / `Square`, or Left Trigger |
 | Carrier Auto-Takeoff | `T` *(or automatic on deck)* | `Y` / `Triangle` |
+| Carrier Auto-Landing | `L` *(anytime in flight)* | `RB` / `R1` |
 | Pause Game | `P` | `Start` / `Options` |
 | Recomp Menu | `F1` or `Tab` | `Back` / `Share` / `Guide` |
 | Toggle 4:3 ↔ 16:9 | `F2` | Recomp Menu |
