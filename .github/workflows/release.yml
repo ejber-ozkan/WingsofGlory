@@ -3,7 +3,8 @@
 #
 # STRICT COPYRIGHT NOTICE:
 # This workflow ONLY builds and packages:
-#   1. Standalone GUI Launcher (WingsofGlory_Launcher) via PyInstaller (no Python required by users)
+#   1. Native C++20 Standalone GUI Launcher (WingsofGlory_Launcher, SDL3 + OpenGL 3.3 + Dear ImGui)
+#      — zero Python, zero PyInstaller, native Windows PE VERSIONINFO + UAC manifest
 #   2. Clean-room tools (wof_extract, m68k_recomp)
 #   3. Clean-room C++20 source kit (CMakeLists.txt, src/, tools/, shaders/, scripts/)
 #
@@ -50,7 +51,7 @@ jobs:
           echo "Copyright hygiene check passed."
 
   build-launcher:
-    name: Build Standalone Launcher (${{ matrix.platform }})
+    name: Build Native C++20 Launcher (${{ matrix.platform }})
     needs: copyright-hygiene
     runs-on: ${{ matrix.os }}
     strategy:
@@ -80,67 +81,21 @@ jobs:
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
-      - name: Build clean-room tools (wof_extract, m68k_recomp)
-        shell: bash
-        run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DWOF_ENABLE_SDL3=OFF
-          cmake --build build --config Release --target wof_extract m68k_recomp --parallel
-
-      - name: Set up Python 3.12 (Windows)
-        if: runner.os == 'Windows'
-        uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
-
-      - name: Build standalone GUI Launcher (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          python -c "import tkinter; print('Tkinter OK')"
-          python -m pip install --upgrade pip pyinstaller
-          $dndArgs = @()
-          try {
-            python -m pip install tkinterdnd2
-            python -c "import tkinterdnd2; print('tkinterdnd2 OK')"
-            $dndArgs = @("--collect-all", "tkinterdnd2")
-          } catch {
-            Write-Host "Continuing without optional tkinterdnd2"
-          }
-          pyinstaller --noconfirm --clean --onefile --windowed --name WingsofGlory_Launcher @dndArgs wof_launcher.py
-
-      - name: Build standalone GUI Launcher (macOS)
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          brew install python@3.12 python-tk@3.12
-          PY="$(brew --prefix python@3.12)/bin/python3.12"
-          "$PY" -c "import tkinter; print('Tkinter OK')"
-          "$PY" -m venv .venv
-          source .venv/bin/activate
-          pip install --upgrade pip pyinstaller
-          DND_ARGS=()
-          if pip install tkinterdnd2 && python -c "import tkinterdnd2"; then
-            DND_ARGS=(--collect-all tkinterdnd2)
-          fi
-          pyinstaller --noconfirm --clean --onefile --name WingsofGlory_Launcher "${DND_ARGS[@]}" wof_launcher.py
-
-      - name: Build standalone GUI Launcher (Linux)
+      - name: Install SDL3/OpenGL build dependencies (Linux)
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y python3-tk python3-venv
-          /usr/bin/python3 -c "import tkinter; print('Tkinter OK')"
-          /usr/bin/python3 -m venv .venv
-          source .venv/bin/activate
-          pip install --upgrade pip pyinstaller
-          DND_ARGS=()
-          if pip install tkinterdnd2 && python -c "import tkinterdnd2"; then
-            DND_ARGS=(--collect-all tkinterdnd2)
-          fi
-          pyinstaller --noconfirm --clean --onefile --name WingsofGlory_Launcher "${DND_ARGS[@]}" wof_launcher.py
+          sudo apt-get install -y \
+            libgl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxi-dev libxfixes-dev libxss-dev libwayland-dev libxkbcommon-dev \
+            libdbus-1-dev libudev-dev libasound2-dev libpulse-dev pkg-config
+
+      - name: Configure & build native WingsofGlory_Launcher + clean-room tools
+        shell: bash
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DWOF_BUILD_LAUNCHER=ON
+          cmake --build build --config Release --target WingsofGlory_Launcher wof_extract m68k_recomp --parallel
 
       - name: Stage clean-room release package & verify copyright hygiene
         shell: bash
@@ -151,13 +106,13 @@ jobs:
           rm -rf "stage"
           mkdir -p "stage/${PKG}/tools_bin"
 
-          # 1. Standalone GUI launcher executable
+          # 1. Native C++20 GUI Launcher + pre-built clean-room tools
           if [ "${{ runner.os }}" = "Windows" ]; then
-            cp "dist/WingsofGlory_Launcher.exe" "stage/${PKG}/WingsofGlory_Launcher.exe"
-            cp "build/Release/wof_extract.exe"   "stage/${PKG}/tools_bin/wof_extract.exe"
-            cp "build/Release/m68k_recomp.exe"   "stage/${PKG}/tools_bin/m68k_recomp.exe"
+            cp "build/Release/WingsofGlory_Launcher.exe" "stage/${PKG}/WingsofGlory_Launcher.exe"
+            cp "build/Release/wof_extract.exe"           "stage/${PKG}/tools_bin/wof_extract.exe"
+            cp "build/Release/m68k_recomp.exe"           "stage/${PKG}/tools_bin/m68k_recomp.exe"
           else
-            cp "dist/WingsofGlory_Launcher" "stage/${PKG}/WingsofGlory_Launcher"
+            cp "build/WingsofGlory_Launcher" "stage/${PKG}/WingsofGlory_Launcher"
             chmod +x "stage/${PKG}/WingsofGlory_Launcher"
             cp "build/wof_extract" "stage/${PKG}/tools_bin/wof_extract"
             cp "build/m68k_recomp" "stage/${PKG}/tools_bin/m68k_recomp"
@@ -229,14 +184,14 @@ jobs:
           cat SHA256SUMS.txt
 
           cat > /tmp/release_notes.md <<'EOF'
-          ## WingsofGlory (a Wings of Fury Recomp) — v0.1 Standalone Launcher
+          ## WingsofGlory (a Wings of Fury Recomp) — v0.1 Native Standalone Launcher
 
-          Cross-platform (**Windows x64**, **macOS Apple Silicon**, **Linux x64**) **BYOF (Bring Your Own Files)** GUI Launcher + pre-built clean-room tools (`wof_extract`, `m68k_recomp`) and C++20 recompilation kit, licensed under **GNU GPL v3.0**.
+          Cross-platform (**Windows x64**, **macOS Apple Silicon**, **Linux x64**) **BYOF (Bring Your Own Files)** native C++20 GUI Launcher + pre-built clean-room tools (`wof_extract`, `m68k_recomp`) and C++20 recompilation kit, licensed under **GNU GPL v3.0**.
 
           > **Copyright Notice:** These archives contain **zero copyrighted game data, disk images, graphics, sound effects, lifted game code, or pre-built `wings_recomp` game executables**. Supply your own legally obtained Commodore Amiga copy of *Wings of Fury* (ADF, WHDLoad `Disk.1`, ZIP, or LHA — see `CHECKSUMS.md`) inside the launcher to verify, extract, lift, and compile natively on your machine.
 
           ### Included in Each Archive
-          - **`WingsofGlory_Launcher(.exe)`** — Standalone graphical launcher (no Python installation required; native drag-and-drop included)
+          - **`WingsofGlory_Launcher(.exe)`** — Pure native C++20 GUI launcher (SDL3 + OpenGL 3.3 + Dear ImGui — **no Python and no PyInstaller packer**, native drag-and-drop, built-in SHA-256 verification, and Windows PE version metadata)
           - **`tools_bin/wof_extract` & `tools_bin/m68k_recomp`** — Pre-compiled clean-room asset verifier/extractor & MC68000 → C++20 static lifter
           - **Clean-Room C++20 Build Kit** — `CMakeLists.txt`, `src/`, `tools/`, `shaders/`, `scripts/`, `README.md`, `CHECKSUMS.md`, and `LICENSE` (GPL-3.0)
 

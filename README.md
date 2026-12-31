@@ -96,9 +96,9 @@ Both the **GUI Launcher** (**Install Missing Dependencies** button) and the **CL
 
 ## Quick Start
 
-### Option 1 — Download Pre-Built Standalone Launcher (GitHub Releases — No Python Required)
+### Option 1 — Download Pre-Built Native C++20 Launcher (GitHub Releases — No Python Required)
 1. Download the archive for your OS from [**GitHub Releases (`v0.1`)**](https://github.com/ejber-ozkan/WingsofGlory/releases/latest) (`Windows x64`, `macOS Apple Silicon`, or `Linux x64`).
-2. Extract it and run **`WingsofGlory_Launcher.exe`** (Windows), **`Launch_WingsOfFury.command`** / **`./WingsofGlory_Launcher`** (macOS), or **`./WingsofGlory_Launcher`** (Linux).
+2. Extract it and run **`WingsofGlory_Launcher.exe`** (Windows), **`Launch_WingsOfFury.command`** / **`./WingsofGlory_Launcher`** (macOS), or **`./WingsofGlory_Launcher`** (Linux) — compiled natively in C++20 with SDL3 + OpenGL 3.3 + Dear ImGui (zero Python, zero PyInstaller).
 3. Drop or choose your legally obtained Amiga copy of *Wings of Fury* and click **Build & Play Wings of Fury** (the pre-built clean-room extractor & MC68000 lifter are already included in `tools_bin/`, and the **Install Missing Dependencies** button installs CMake/Git/compiler if needed).
 
 ### Option 2 — Cross-Platform GUI Launcher (From Source Checkout)

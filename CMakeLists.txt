@@ -11,6 +11,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(WOF_ENABLE_SDL3 "Build wings_recomp with live SDL3 window, audio, and gamepad support" ON)
+option(WOF_BUILD_LAUNCHER "Build standalone native C++20 GUI Launcher (WingsofGlory_Launcher)" OFF)
 
 if(MSVC)
     add_compile_options(/W4 /permissive- /utf-8 /bigobj)
@@ -63,8 +64,70 @@ add_executable(m68k_recomp
 )
 target_link_libraries(m68k_recomp PRIVATE wof_assets)
 
-# Automatically build the recompiled game executable once the user has run setup.sh / setup.ps1
 set(WOF_GENERATED_WINGS "${CMAKE_CURRENT_SOURCE_DIR}/generated/wings_recomp.cpp")
+
+# Shared SDL3 + Dear ImGui + OpenGL 3.3 UI stack (used by wings_recomp and optional native WingsofGlory_Launcher)
+if((WOF_ENABLE_SDL3 AND EXISTS "${WOF_GENERATED_WINGS}") OR WOF_BUILD_LAUNCHER)
+    set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+    set(SDL_STATIC ON CACHE BOOL "" FORCE)
+    set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+    set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+    set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        SDL3
+        GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
+        GIT_TAG        release-3.2.8
+        GIT_SHALLOW    TRUE
+    )
+    FetchContent_Declare(
+        imgui
+        GIT_REPOSITORY https://github.com/ocornut/imgui.git
+        GIT_TAG        v1.91.8
+        GIT_SHALLOW    TRUE
+    )
+    FetchContent_MakeAvailable(SDL3 imgui)
+
+    find_package(OpenGL REQUIRED)
+
+    add_library(wof_imgui STATIC
+        ${imgui_SOURCE_DIR}/imgui.cpp
+        ${imgui_SOURCE_DIR}/imgui_draw.cpp
+        ${imgui_SOURCE_DIR}/imgui_tables.cpp
+        ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+        ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
+        ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp
+    )
+    target_include_directories(wof_imgui PUBLIC
+        ${imgui_SOURCE_DIR}
+        ${imgui_SOURCE_DIR}/backends
+    )
+    target_link_libraries(wof_imgui PUBLIC SDL3::SDL3-static OpenGL::GL)
+endif()
+
+# Optional standalone native C++20 GUI Launcher (zero Python / zero PyInstaller!)
+if(WOF_BUILD_LAUNCHER)
+    set(WOF_LAUNCHER_SRCS tools/wof_launcher/main.cpp)
+    if(WIN32)
+        list(APPEND WOF_LAUNCHER_SRCS
+            tools/wof_launcher/launcher.rc
+            tools/wof_launcher/launcher.manifest
+        )
+    endif()
+    add_executable(WingsofGlory_Launcher ${WOF_LAUNCHER_SRCS})
+    target_link_libraries(WingsofGlory_Launcher PRIVATE
+        wof_assets
+        SDL3::SDL3-static
+        wof_imgui
+        OpenGL::GL
+    )
+    if(MSVC)
+        target_link_options(WingsofGlory_Launcher PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
+    elseif(APPLE)
+        target_compile_definitions(WingsofGlory_Launcher PRIVATE GL_SILENCE_DEPRECATION)
+    endif()
+endif()
+
+# Automatically build the recompiled game executable once the user has run setup.sh / setup.ps1
 if(EXISTS "${WOF_GENERATED_WINGS}")
     message(STATUS "Found generated/wings_recomp.cpp — enabling native wings_recomp target")
 
@@ -72,41 +135,6 @@ if(EXISTS "${WOF_GENERATED_WINGS}")
     set(WOF_EXTRA_LIBS "")
 
     if(WOF_ENABLE_SDL3)
-        set(SDL_SHARED OFF CACHE BOOL "" FORCE)
-        set(SDL_STATIC ON CACHE BOOL "" FORCE)
-        set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
-        set(SDL_TESTS OFF CACHE BOOL "" FORCE)
-        set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
-        FetchContent_Declare(
-            SDL3
-            GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
-            GIT_TAG        release-3.2.8
-            GIT_SHALLOW    TRUE
-        )
-        FetchContent_Declare(
-            imgui
-            GIT_REPOSITORY https://github.com/ocornut/imgui.git
-            GIT_TAG        v1.91.8
-            GIT_SHALLOW    TRUE
-        )
-        FetchContent_MakeAvailable(SDL3 imgui)
-
-        find_package(OpenGL REQUIRED)
-
-        add_library(wof_imgui STATIC
-            ${imgui_SOURCE_DIR}/imgui.cpp
-            ${imgui_SOURCE_DIR}/imgui_draw.cpp
-            ${imgui_SOURCE_DIR}/imgui_tables.cpp
-            ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-            ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
-            ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp
-        )
-        target_include_directories(wof_imgui PUBLIC
-            ${imgui_SOURCE_DIR}
-            ${imgui_SOURCE_DIR}/backends
-        )
-        target_link_libraries(wof_imgui PUBLIC SDL3::SDL3-static OpenGL::GL)
-
         list(APPEND WOF_EXTRA_SRCS src/platform/sdl_shell.cpp)
         list(APPEND WOF_EXTRA_LIBS SDL3::SDL3-static wof_imgui OpenGL::GL)
     endif()
