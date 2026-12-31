@@ -45,7 +45,20 @@ except Exception:
     TkinterDnD = None
 
 VERSION = "0.1"
-REPO_ROOT = Path(__file__).resolve().parent
+
+
+def _detect_repo_root() -> Path:
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        # Walk up out of macOS .app/Contents/MacOS if packaged as an .app bundle
+        for cand in (exe_dir, *exe_dir.parents):
+            if (cand / "CMakeLists.txt").is_file() or (cand / "tools_bin").is_dir():
+                return cand
+        return exe_dir
+    return Path(__file__).resolve().parent
+
+
+REPO_ROOT = _detect_repo_root()
 
 # Verified SHA-256 checksums matching CHECKSUMS.md (hashes only — zero copyrighted data)
 KNOWN_SHA256: dict[str, str] = {
@@ -166,6 +179,8 @@ def find_built_exe(name: str) -> Path | None:
     candidates: list[Path] = []
     if name == "wings_recomp":
         candidates.append(REPO_ROOT / f"{name}{ext}")
+    else:
+        candidates.append(REPO_ROOT / "tools_bin" / f"{name}{ext}")
     candidates.extend([
         REPO_ROOT / "build" / "Release" / f"{name}{ext}",
         REPO_ROOT / "build" / f"{name}{ext}",
@@ -815,10 +830,14 @@ class WofLauncherApp:
 
     def _run_logged(self, cmd: list[str]) -> int:
         self._log("$ " + " ".join(cmd))
+        popen_kwargs: dict[str, object] = {}
+        if platform.system() == "Windows":
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         self.active_proc = subprocess.Popen(
             cmd, cwd=str(REPO_ROOT),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, encoding="utf-8", errors="replace"
+            text=True, encoding="utf-8", errors="replace",
+            **popen_kwargs,  # type: ignore[arg-type]
         )
         assert self.active_proc.stdout is not None
         for line in self.active_proc.stdout:
@@ -867,25 +886,32 @@ class WofLauncherApp:
     def _build_pipeline_thread(self, source: Path) -> None:
         tmp_dir = Path(tempfile.mkdtemp(prefix="wof_setup_"))
         try:
-            self._set_progress(10, "[1/4] Building local extractor & MC68000 lifter...")
             cfg_cmd = ["cmake", "-B", "build"]
             if platform.system() != "Windows":
                 cfg_cmd.append("-DCMAKE_BUILD_TYPE=Release")
-            if self._run_logged(cfg_cmd) != 0 or self.cancel_flag:
-                self._finish_ui("CMake configure failed — check Log.", 0)
-                return
-
             jobs = str(os.cpu_count() or 4)
-            bld_tools = ["cmake", "--build", "build", "--config", "Release", "--target", "wof_extract", "m68k_recomp", "-j", jobs]
-            if self._run_logged(bld_tools) != 0 or self.cancel_flag:
-                self._finish_ui("Building tools failed — check Log.", 0)
-                return
 
             extract_exe = find_built_exe("wof_extract")
             recomp_exe = find_built_exe("m68k_recomp")
-            if not extract_exe or not recomp_exe:
-                self._finish_ui("Could not locate built tools in build/.", 0)
-                return
+            if extract_exe and recomp_exe:
+                self._set_progress(25, "[1/4] Using pre-built local extractor & MC68000 lifter...")
+                self._log(f"Using pre-built tools: {extract_exe.name}, {recomp_exe.name}")
+            else:
+                self._set_progress(10, "[1/4] Building local extractor & MC68000 lifter...")
+                if self._run_logged(cfg_cmd) != 0 or self.cancel_flag:
+                    self._finish_ui("CMake configure failed — check Log.", 0)
+                    return
+
+                bld_tools = ["cmake", "--build", "build", "--config", "Release", "--target", "wof_extract", "m68k_recomp", "-j", jobs]
+                if self._run_logged(bld_tools) != 0 or self.cancel_flag:
+                    self._finish_ui("Building tools failed — check Log.", 0)
+                    return
+
+                extract_exe = find_built_exe("wof_extract")
+                recomp_exe = find_built_exe("m68k_recomp")
+                if not extract_exe or not recomp_exe:
+                    self._finish_ui("Could not locate built tools in build/.", 0)
+                    return
 
             self._set_progress(35, "[2/4] Verifying & extracting Amiga assets locally...")
             adf_path, folder_path = self._resolve_source(source, tmp_dir)

@@ -96,7 +96,12 @@ Both the **GUI Launcher** (**Install Missing Dependencies** button) and the **CL
 
 ## Quick Start
 
-### Option 1 — Cross-Platform GUI Launcher (Recommended)
+### Option 1 — Download Pre-Built Standalone Launcher (GitHub Releases — No Python Required)
+1. Download the archive for your OS from [**GitHub Releases (`v0.1`)**](https://github.com/ejber-ozkan/WingsofGlory/releases/latest) (`Windows x64`, `macOS Apple Silicon`, or `Linux x64`).
+2. Extract it and run **`WingsofGlory_Launcher.exe`** (Windows), **`Launch_WingsOfFury.command`** / **`./WingsofGlory_Launcher`** (macOS), or **`./WingsofGlory_Launcher`** (Linux).
+3. Drop or choose your legally obtained Amiga copy of *Wings of Fury* and click **Build & Play Wings of Fury** (the pre-built clean-room extractor & MC68000 lifter are already included in `tools_bin/`, and the **Install Missing Dependencies** button installs CMake/Git/compiler if needed).
+
+### Option 2 — Cross-Platform GUI Launcher (From Source Checkout)
 - **Windows:** Double-click `Launch_WingsOfFury.bat` (or drag your `.adf` / `Disk.1` / `.zip` / `.lha` directly onto `Launch_WingsOfFury.bat`)
 - **macOS:** Double-click `Launch_WingsOfFury.command` (or run `python3 wof_launcher.py`)
 - **Linux:** Run `./Launch_WingsOfFury.sh` (or `python3 wof_launcher.py`)
@@ -105,7 +110,7 @@ Click **Choose Amiga Disk / Archive**, select your legally obtained copy of *Win
 
 Once built, `wings_recomp.exe` (Windows) or `./wings_recomp` (macOS/Linux) is placed right in the main folder so you can launch the game directly, and the GUI launcher automatically recognizes your build and opens in **Ready to Play** mode on future restarts.
 
-### Option 2 — CLI Setup Scripts
+### Option 3 — CLI Setup Scripts
 - **Windows (PowerShell):**
   ```powershell
   pwsh -File scripts\setup.ps1 "C:\path\to\WingsOfFury_v1.0.zip"
@@ -115,7 +120,7 @@ Once built, `wings_recomp.exe` (Windows) or `./wings_recomp` (macOS/Linux) is pl
   ./scripts/setup.sh /path/to/WingsOfFury_v1.0.zip
   ```
 
-### Option 3 — Manual Clean-Room Tools Build (No Assets Required)
+### Option 4 — Manual Clean-Room Tools Build (No Assets Required)
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --target wof_extract m68k_recomp

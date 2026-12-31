@@ -1,0 +1,265 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Automated Cross-Platform GitHub Release Builder (Windows, macOS, Linux)
+#
+# STRICT COPYRIGHT NOTICE:
+# This workflow ONLY builds and packages:
+#   1. Standalone GUI Launcher (WingsofGlory_Launcher) via PyInstaller (no Python required by users)
+#   2. Clean-room tools (wof_extract, m68k_recomp)
+#   3. Clean-room C++20 source kit (CMakeLists.txt, src/, tools/, shaders/, scripts/)
+#
+# ZERO copyrighted Amiga assets, disk images, lifted game sources, or wings_recomp binaries
+# are ever built or uploaded to GitHub Releases. Users supply their own legally obtained copy
+# locally via the launcher.
+name: Build & Publish Launcher Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v0.1)'
+        required: true
+        default: 'v0.1'
+
+permissions:
+  contents: write
+
+jobs:
+  copyright-hygiene:
+    name: Copyright Hygiene Guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify zero copyrighted assets or lifted code in repository
+        run: |
+          set -e
+          for dir in OriginalAssets extracted generated overrides overrides_dump; do
+            if [ -e "$dir" ]; then
+              echo "ERROR: Forbidden copyrighted/generated directory '$dir' exists in repo!"
+              exit 1
+            fi
+          done
+          FOUND=$(find . -maxdepth 5 -type f \( -iname '*.adf' -o -iname '*.lha' -o -iname '*.lzh' -o -iname '*.ipf' -o -iname '*.dms' -o -iname '*.zip' -o -iname 'Disk.1' -o -iname '*.Slave' -o -iname 'wings_recomp.cpp' -o -iname 'wings_recomp' -o -iname 'wings_recomp.exe' \))
+          if [ -n "$FOUND" ]; then
+            echo "ERROR: Forbidden Amiga disk/archive or lifted game source committed:"
+            echo "$FOUND"
+            exit 1
+          fi
+          echo "Copyright hygiene check passed."
+
+  build-launcher:
+    name: Build Standalone Launcher (${{ matrix.platform }})
+    needs: copyright-hygiene
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x64
+            archive_ext: zip
+          - os: macos-latest
+            platform: macos-arm64
+            archive_ext: zip
+          - os: ubuntu-latest
+            platform: linux-x64
+            archive_ext: tar.gz
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Determine release tag
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Build clean-room tools (wof_extract, m68k_recomp)
+        shell: bash
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DWOF_ENABLE_SDL3=OFF
+          cmake --build build --config Release --target wof_extract m68k_recomp --parallel
+
+      - name: Set up Python 3.12 (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Build standalone GUI Launcher (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -c "import tkinter; print('Tkinter OK')"
+          python -m pip install --upgrade pip pyinstaller
+          $dndArgs = @()
+          try {
+            python -m pip install tkinterdnd2
+            python -c "import tkinterdnd2; print('tkinterdnd2 OK')"
+            $dndArgs = @("--collect-all", "tkinterdnd2")
+          } catch {
+            Write-Host "Continuing without optional tkinterdnd2"
+          }
+          pyinstaller --noconfirm --clean --onefile --windowed --name WingsofGlory_Launcher @dndArgs wof_launcher.py
+
+      - name: Build standalone GUI Launcher (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install python@3.12 python-tk@3.12
+          PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$PY" -c "import tkinter; print('Tkinter OK')"
+          "$PY" -m venv .venv
+          source .venv/bin/activate
+          pip install --upgrade pip pyinstaller
+          DND_ARGS=()
+          if pip install tkinterdnd2 && python -c "import tkinterdnd2"; then
+            DND_ARGS=(--collect-all tkinterdnd2)
+          fi
+          pyinstaller --noconfirm --clean --onefile --name WingsofGlory_Launcher "${DND_ARGS[@]}" wof_launcher.py
+
+      - name: Build standalone GUI Launcher (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y python3-tk python3-venv
+          /usr/bin/python3 -c "import tkinter; print('Tkinter OK')"
+          /usr/bin/python3 -m venv .venv
+          source .venv/bin/activate
+          pip install --upgrade pip pyinstaller
+          DND_ARGS=()
+          if pip install tkinterdnd2 && python -c "import tkinterdnd2"; then
+            DND_ARGS=(--collect-all tkinterdnd2)
+          fi
+          pyinstaller --noconfirm --clean --onefile --name WingsofGlory_Launcher "${DND_ARGS[@]}" wof_launcher.py
+
+      - name: Stage clean-room release package & verify copyright hygiene
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          PKG="WingsofGlory-${TAG}-${{ matrix.platform }}"
+          rm -rf "stage"
+          mkdir -p "stage/${PKG}/tools_bin"
+
+          # 1. Standalone GUI launcher executable
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp "dist/WingsofGlory_Launcher.exe" "stage/${PKG}/WingsofGlory_Launcher.exe"
+            cp "build/Release/wof_extract.exe"   "stage/${PKG}/tools_bin/wof_extract.exe"
+            cp "build/Release/m68k_recomp.exe"   "stage/${PKG}/tools_bin/m68k_recomp.exe"
+          else
+            cp "dist/WingsofGlory_Launcher" "stage/${PKG}/WingsofGlory_Launcher"
+            chmod +x "stage/${PKG}/WingsofGlory_Launcher"
+            cp "build/wof_extract" "stage/${PKG}/tools_bin/wof_extract"
+            cp "build/m68k_recomp" "stage/${PKG}/tools_bin/m68k_recomp"
+            chmod +x "stage/${PKG}/tools_bin/wof_extract" "stage/${PKG}/tools_bin/m68k_recomp"
+          fi
+
+          # 2. Clean-room build kit & documentation (GPL-3.0, zero copyrighted assets)
+          cp CMakeLists.txt README.md CHECKSUMS.md LICENSE wof_launcher.py "stage/${PKG}/"
+          cp Launch_WingsOfFury.bat Launch_WingsOfFury.command Launch_WingsOfFury.sh "stage/${PKG}/"
+          chmod +x "stage/${PKG}/Launch_WingsOfFury.command" "stage/${PKG}/Launch_WingsOfFury.sh" || true
+          cp -r src tools shaders scripts "stage/${PKG}/"
+          chmod +x "stage/${PKG}/scripts/setup.sh" || true
+
+          # 3. Strict post-staging copyright hygiene audit
+          BAD=$(find "stage/${PKG}" -type f \( -iname '*.adf' -o -iname '*.lha' -o -iname '*.lzh' -o -iname '*.ipf' -o -iname '*.dms' -o -iname '*.zip' -o -iname 'Disk.1' -o -iname '*.Slave' -o -iname 'wings_recomp.cpp' -o -iname 'wings_recomp' -o -iname 'wings_recomp.exe' \))
+          if [ -n "$BAD" ]; then
+            echo "ERROR: Forbidden copyrighted/lifted file found in release staging:"
+            echo "$BAD"
+            exit 1
+          fi
+
+          # 4. Pack release archive
+          mkdir -p release_out
+          if [ "${{ matrix.archive_ext }}" = "zip" ]; then
+            if [ "${{ runner.os }}" = "Windows" ]; then
+              pwsh -NoProfile -Command "Compress-Archive -Path 'stage/${PKG}' -DestinationPath 'release_out/${PKG}.zip' -Force"
+            else
+              (cd stage && zip -r "../release_out/${PKG}.zip" "${PKG}")
+            fi
+          else
+            tar -C stage -czf "release_out/${PKG}.tar.gz" "${PKG}"
+          fi
+          ls -lh release_out/
+
+      - name: Upload release archive artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.platform }}
+          path: release_out/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-launcher
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download all platform archives
+        uses: actions/download-artifact@v8
+        with:
+          path: release_assets
+          pattern: release-*
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt & publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+
+          cd release_assets
+          sha256sum WingsofGlory-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+          cat > /tmp/release_notes.md <<'EOF'
+          ## WingsofGlory (a Wings of Fury Recomp) — v0.1 Standalone Launcher
+
+          Cross-platform (**Windows x64**, **macOS Apple Silicon**, **Linux x64**) **BYOF (Bring Your Own Files)** GUI Launcher + pre-built clean-room tools (`wof_extract`, `m68k_recomp`) and C++20 recompilation kit, licensed under **GNU GPL v3.0**.
+
+          > **Copyright Notice:** These archives contain **zero copyrighted game data, disk images, graphics, sound effects, lifted game code, or pre-built `wings_recomp` game executables**. Supply your own legally obtained Commodore Amiga copy of *Wings of Fury* (ADF, WHDLoad `Disk.1`, ZIP, or LHA — see `CHECKSUMS.md`) inside the launcher to verify, extract, lift, and compile natively on your machine.
+
+          ### Included in Each Archive
+          - **`WingsofGlory_Launcher(.exe)`** — Standalone graphical launcher (no Python installation required; native drag-and-drop included)
+          - **`tools_bin/wof_extract` & `tools_bin/m68k_recomp`** — Pre-compiled clean-room asset verifier/extractor & MC68000 → C++20 static lifter
+          - **Clean-Room C++20 Build Kit** — `CMakeLists.txt`, `src/`, `tools/`, `shaders/`, `scripts/`, `README.md`, `CHECKSUMS.md`, and `LICENSE` (GPL-3.0)
+
+          ### Quick Start
+          1. Download and extract the archive for your platform below.
+          2. Run **`WingsofGlory_Launcher.exe`** (Windows), **`Launch_WingsOfFury.command`** / **`./WingsofGlory_Launcher`** (macOS), or **`./WingsofGlory_Launcher`** (Linux).
+          3. Choose or drop your legally obtained Amiga *Wings of Fury* disk/archive and click **Build & Play Wings of Fury** (or click **Install Missing Dependencies** if you still need CMake, Git, or a C++20 compiler).
+          4. Once built, `wings_recomp(.exe)` is placed directly in the folder for instant launch, and reopening the launcher jumps straight to **Play Wings of Fury**.
+
+          ### Highlights in v0.1
+          - **Exact Amiga Static Recompilation:** MC68000 → C++20 lifter, OCS Copper/Blitter rasterizer, 4-channel 44.1 kHz stereo Paula audio, authentic 4-VBlank gameplay timing
+          - **Smooth Motion (`F3`):** Optional 50 / 60 / 120 FPS sub-tick interpolation while preserving exact 1990 physics & animations
+          - **Aspect Ratio & CRT Shaders:** Original 4:3 or 16:9 Widescreen (`F2`), built-in `CRT-Easymode` / `CRT-Lottes` / `CRT-Geom`, plus drop-in custom `shaders/*.glsl`
+          - **Optional Modern VFX:** Atmospheric Pacific sky gradient, parallax sun & cirrus clouds, shimmering ocean, up to 8 real-time 2D GPU point lights + ocean firelight reflections, HD 60/120 FPS fireballs, shockwaves, embers, water geysers, rocket trails, contrails, oil smoke, and dynamic screen shake
+          - **Controls, QoL & Built-In Cheats:** Xbox/PS4/PS5/Switch gamepad support, Carrier Auto-Takeoff (`T`), Carrier Auto-Landing (`L`), Intuitive Pitch, Enemy Island Auto-Slowdown, built-in 1990 cheats (`Indestructible (Enemy Fire)`, `Infinite Ordnance`, `Infinite Fuel`, `Infinite Lives`, `COLIN` classic keys), and PNG/WAV asset overrides (`overrides/`)
+          EOF
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" WingsofGlory-* SHA256SUMS.txt --clobber
+            gh release edit "${TAG}" --title "WingsofGlory (a Wings of Fury Recomp) ${TAG}" --notes-file /tmp/release_notes.md
+          else
+            gh release create "${TAG}" WingsofGlory-* SHA256SUMS.txt \
+              --target "${GITHUB_SHA}" \
+              --title "WingsofGlory (a Wings of Fury Recomp) ${TAG}" \
+              --notes-file /tmp/release_notes.md
+          fi

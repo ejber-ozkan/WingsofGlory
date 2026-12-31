@@ -4,6 +4,10 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+if [ -x "./WingsofGlory_Launcher" ]; then
+    exec "./WingsofGlory_Launcher" "$@"
+fi
+
 if command -v python3 >/dev/null 2>&1 && python3 -c "import tkinter" >/dev/null 2>&1; then
     exec python3 "./wof_launcher.py" "$@"
 fi

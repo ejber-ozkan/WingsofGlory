@@ -4,6 +4,11 @@ REM Wings of Fury Static Recomp v0.1 — Windows Click-to-Launch / Drag-and-Drop
 setlocal
 cd /d "%~dp0"
 
+if exist "%~dp0WingsofGlory_Launcher.exe" (
+    start "" "%~dp0WingsofGlory_Launcher.exe" %*
+    exit /b 0
+)
+
 where python >nul 2>nul
 if %errorlevel% neq 0 (
     where py >nul 2>nul

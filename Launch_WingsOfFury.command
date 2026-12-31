@@ -4,6 +4,10 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+if [ -x "./WingsofGlory_Launcher" ]; then
+    exec "./WingsofGlory_Launcher" "$@"
+fi
+
 if ! command -v python3 >/dev/null 2>&1; then
     echo "Python 3 is required for the graphical launcher UI."
     echo "Download: https://www.python.org/downloads/macos/  (or: brew install python)"

@@ -22,8 +22,13 @@ generated/
 
 # Build outputs, locally built executables, & runtime caches
 build/
+dist/
+tools_bin/
+.venv/
 out/
 cmake-build-*/
+*.spec
+/WingsofGlory_Launcher
 /wings_recomp
 /wings_recomp.exe
 /wof_extract
